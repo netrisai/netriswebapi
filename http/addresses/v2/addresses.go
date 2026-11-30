@@ -38,7 +38,9 @@ const (
 	InventorySubnets             = "/api/v2/hw/subnets"
 	InventoryNOS                 = "/api/v2/hw/nos"
 
-	Links = "/api/v2/link"
+	Links       = "/api/v2/link"
+	LinksBulk   = "/api/v2/link/bulk"
+	LinksLookup = "/api/v2/link/lookup"
 
 	TopologyBase   = "/api/v2/topology"
 	TopologyImport = "/api/v2/topology/import"
@@ -56,6 +58,7 @@ const (
 	PortLAG        = "/api/v2/ports/lag"
 	PortFreeUP     = "/api/v2/ports/freeup"
 	PortAggregated = "/api/v2/ports/aggregatedports"
+	PortsBulk      = "/api/v2/ports/bulk"
 
 	BGP               = "/api/v2/ebgp"
 	BGPSites          = "/api/v2/ebgp/sites"
