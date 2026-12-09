@@ -19,6 +19,7 @@ package vnet
 import (
 	"encoding/json"
 	"fmt"
+	nethttp "net/http"
 	"strconv"
 
 	"github.com/netrisai/netriswebapi/http"
@@ -93,18 +94,62 @@ func (c *VNetClient) GetWithUnmanaged() ([]*VNet, error) {
 	return items, nil
 }
 
+// GetByID returns nil when the API responds with HTTP 404 or the legacy HTTP 500 not-found error.
 func (c *VNetClient) GetByID(id int) (*VNetDetailed, error) {
 	address := c.client.URL.String() + v2address.VNetBase + "/" + strconv.Itoa(id)
-	APIResult, err := c.client.Get(address)
+	reply, err := c.client.GetRequest(address)
 	if err != nil {
 		return nil, fmt.Errorf("{GetByID} %s", err)
+	}
+	if reply.StatusCode == nethttp.StatusNotFound {
+		return nil, nil
+	}
+	if reply.StatusCode == nethttp.StatusInternalServerError {
+		if isLegacyNotFound(reply.Data, "Please provide a valid v-net.") {
+			return nil, nil
+		}
+	}
+	if reply.StatusCode != nethttp.StatusOK {
+		return nil, fmt.Errorf("{GetByID} HTTP status %d: %s", reply.StatusCode, reply.Data)
+	}
+	APIResult, err := reply.Parse()
+	if err != nil {
+		return nil, fmt.Errorf("{GetByID} %s", err)
+	}
+	if APIResult == nil || !APIResult.IsSuccess {
+		return nil, fmt.Errorf("{GetByID} invalid API response: %s", reply.Data)
 	}
 
 	vnet, err := parseAPIVnet(APIResult)
 	if err != nil {
 		return nil, fmt.Errorf("{GetByID} %s", err)
 	}
+	if vnet == nil || vnet.ID <= 0 {
+		return nil, fmt.Errorf("{GetByID} invalid response data")
+	}
 	return vnet, nil
+}
+
+func isLegacyNotFound(data []byte, msg string) bool {
+	var body struct {
+		Message string          `json:"message"`
+		Errors  json.RawMessage `json:"errors"`
+	}
+	if err := json.Unmarshal(data, &body); err != nil {
+		return false
+	}
+	if body.Message == msg {
+		return true
+	}
+	if len(body.Errors) > 0 {
+		var apiErr struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(body.Errors, &apiErr); err == nil && apiErr.Error == msg {
+			return true
+		}
+	}
+	return false
 }
 
 // AddVNet .

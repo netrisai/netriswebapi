@@ -19,6 +19,7 @@ package roh
 import (
 	"encoding/json"
 	"fmt"
+	nethttp "net/http"
 	"strconv"
 
 	"github.com/netrisai/netriswebapi/http"
@@ -65,18 +66,32 @@ func (c *Client) Get() ([]*ROH, error) {
 	return items, nil
 }
 
+// GetByID returns nil on HTTP 404, or a nil/zero-ID item when the API returns HTTP 200 with empty data.
 func (c *Client) GetByID(id int) (*ROH, error) {
 	address := c.client.URL.String() + v2address.ROH + "/" + strconv.Itoa(id)
-	APIResult, err := c.client.Get(address)
+	reply, err := c.client.GetRequest(address)
 	if err != nil {
 		return nil, fmt.Errorf("{GetROHByID} %s", err)
+	}
+	if reply.StatusCode == nethttp.StatusNotFound {
+		return nil, nil
+	}
+	if reply.StatusCode != nethttp.StatusOK {
+		return nil, fmt.Errorf("{GetROHByID} HTTP status %d: %s", reply.StatusCode, reply.Data)
+	}
+	APIResult, err := reply.Parse()
+	if err != nil {
+		return nil, fmt.Errorf("{GetROHByID} %s", err)
+	}
+	if APIResult == nil || !APIResult.IsSuccess {
+		return nil, fmt.Errorf("{GetROHByID} invalid API response: %s", reply.Data)
 	}
 
-	vnet, err := parseSingle(APIResult)
+	item, err := parseSingle(APIResult)
 	if err != nil {
 		return nil, fmt.Errorf("{GetROHByID} %s", err)
 	}
-	return vnet, nil
+	return item, nil
 }
 
 func (c *Client) Add(roh *ROHw) (reply http.HTTPReply, err error) {

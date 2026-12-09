@@ -19,6 +19,7 @@ package l4lb
 import (
 	"encoding/json"
 	"fmt"
+	nethttp "net/http"
 	"strconv"
 
 	"github.com/netrisai/netriswebapi/http"
@@ -65,11 +66,25 @@ func (c *LBClient) Get() ([]*LoadBalancer, error) {
 	return items, nil
 }
 
+// GetByID returns nil on HTTP 404, or a nil/zero-ID item when the API returns HTTP 200 with empty data.
 func (c *LBClient) GetByID(id int) (*LoadBalancer, error) {
 	address := c.client.URL.String() + v2address.L4LB + "/" + strconv.Itoa(id)
-	APIResult, err := c.client.Get(address)
+	reply, err := c.client.GetRequest(address)
 	if err != nil {
 		return nil, fmt.Errorf("{GetL4LBByID} %s", err)
+	}
+	if reply.StatusCode == nethttp.StatusNotFound {
+		return nil, nil
+	}
+	if reply.StatusCode != nethttp.StatusOK {
+		return nil, fmt.Errorf("{GetL4LBByID} HTTP status %d: %s", reply.StatusCode, reply.Data)
+	}
+	APIResult, err := reply.Parse()
+	if err != nil {
+		return nil, fmt.Errorf("{GetL4LBByID} %s", err)
+	}
+	if APIResult == nil || !APIResult.IsSuccess {
+		return nil, fmt.Errorf("{GetL4LBByID} invalid API response: %s", reply.Data)
 	}
 
 	item, err := parseSingle(APIResult)

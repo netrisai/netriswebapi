@@ -19,6 +19,7 @@ package servercluster
 import (
 	"encoding/json"
 	"fmt"
+	nethttp "net/http"
 	"strconv"
 
 	"github.com/netrisai/netriswebapi/http"
@@ -65,16 +66,33 @@ func (c *Client) Get() ([]*ServerCluster, error) {
 	return items, nil
 }
 
+// GetByID returns nil only when the API responds with HTTP 404.
 func (c *Client) GetByID(id int) (*ServerCluster, error) {
 	address := c.client.URL.String() + v2address.ServerCluster + "/" + strconv.Itoa(id)
-	APIResult, err := c.client.Get(address)
+	reply, err := c.client.GetRequest(address)
 	if err != nil {
 		return nil, fmt.Errorf("{GetServerClusterByID} %s", err)
+	}
+	if reply.StatusCode == nethttp.StatusNotFound {
+		return nil, nil
+	}
+	if reply.StatusCode != nethttp.StatusOK {
+		return nil, fmt.Errorf("{GetServerClusterByID} HTTP status %d: %s", reply.StatusCode, reply.Data)
+	}
+	APIResult, err := reply.Parse()
+	if err != nil {
+		return nil, fmt.Errorf("{GetServerClusterByID} %s", err)
+	}
+	if APIResult == nil || !APIResult.IsSuccess {
+		return nil, fmt.Errorf("{GetServerClusterByID} invalid API response: %s", reply.Data)
 	}
 
 	item, err := parseSingle(APIResult)
 	if err != nil {
 		return nil, fmt.Errorf("{GetServerClusterByID} %s", err)
+	}
+	if item == nil || item.ID <= 0 {
+		return nil, fmt.Errorf("{GetServerClusterByID} invalid response data")
 	}
 	return item, nil
 }
