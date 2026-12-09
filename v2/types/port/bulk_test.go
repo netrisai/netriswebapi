@@ -92,3 +92,33 @@ func TestGetByIDsUsesFilterID(t *testing.T) {
 		t.Fatalf("unexpected request %+v", got)
 	}
 }
+
+func TestGetBySwIdsSendsEverySwitch(t *testing.T) {
+	var got seen
+	c := portServer(t, `{"data":[{"id":7,"port":"swp1"},{"id":8,"port":"swp2"}],"isSuccess":true}`, &got)
+	list, err := c.GetBySwIds([]int{11, 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.method != "GET" || got.path != "/api/v2/ports" || got.query != "switchID=11&switchID=12" {
+		t.Fatalf("unexpected request %+v", got)
+	}
+	if len(list) != 2 || list[0].ID != 7 {
+		t.Fatalf("unexpected ports %+v", list)
+	}
+}
+
+func TestGetBySwIdsOldControllerRejectsList(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		_, _ = w.Write([]byte(`{"data":null,"errors":{"switchID":"\"switchID\" must be a number"},"isSuccess":false}`))
+	}))
+	t.Cleanup(srv.Close)
+	cred, err := nhttp.NewHTTPCredentials(srv.URL, "u", "p", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(cred).GetBySwIds([]int{1, 2}); err != ErrSwitchListUnsupported {
+		t.Fatalf("want ErrSwitchListUnsupported, got %v", err)
+	}
+}
