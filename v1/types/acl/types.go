@@ -72,9 +72,9 @@ type ACLw struct {
 	// 1 means ACL is enabled, 0 the ACL is disabled
 	Established int `json:"established"`
 
-	// ICMP type numbers according to RFC 1700
-	// For ICMPAll this field should be emited
-	ICMPType int `json:"icmp_type"`
+	// ICMP/ICMPv6 type number (0-254).
+	// Should assign type int. Leave nil for ICMP ALL (omitted from JSON).
+	ICMPType interface{} `json:"icmp_type,omitempty"`
 
 	// Protocol type.
 	// Available values are (all, ip, tcp, udp, icmp, icmpv6)
