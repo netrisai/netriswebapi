@@ -17,9 +17,11 @@ limitations under the License.
 package port
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/netrisai/netriswebapi/http"
 	v2address "github.com/netrisai/netriswebapi/http/addresses/v2"
@@ -68,4 +70,31 @@ func (c *PortClient) GetByIDs(ids []int) ([]*Port, error) {
 		return nil, fmt.Errorf("{GetByIDs} %s", err)
 	}
 	return parse(APIResult)
+}
+
+var ErrSwitchListUnsupported = errors.New("the Netris Controller does not support reading the ports of several switches in one request")
+
+func (c *PortClient) GetBySwIds(swIds []int) ([]*Port, error) {
+	if len(swIds) == 0 {
+		return nil, nil
+	}
+	params := url.Values{}
+	for _, id := range swIds {
+		params.Add("switchID", strconv.Itoa(id))
+	}
+	reply, err := c.client.GetRequest(c.client.URL.String() + v2address.Ports + "?" + params.Encode())
+	if err != nil {
+		return nil, fmt.Errorf("{GetBySwIds} %s", err)
+	}
+	if reply.StatusCode == 400 && len(swIds) > 1 && strings.Contains(string(reply.Data), "switchID") {
+		return nil, ErrSwitchListUnsupported
+	}
+	if reply.StatusCode != 200 {
+		return nil, fmt.Errorf("{GetBySwIds} HTTP %d %s", reply.StatusCode, reply.Data)
+	}
+	result, err := http.ParseAPIResponse(reply.Data)
+	if err != nil {
+		return nil, fmt.Errorf("{GetBySwIds} %s", err)
+	}
+	return parse(result)
 }
