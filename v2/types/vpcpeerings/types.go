@@ -16,6 +16,8 @@ limitations under the License.
 
 package vpcpeerings
 
+import "encoding/json"
+
 // GET
 
 type VPCPeering struct {
@@ -29,6 +31,7 @@ type VPCPeering struct {
 
 type VPCInfo struct {
 	ID                    int    `json:"id"`
+	Name                  string `json:"name,omitempty"`
 	PrefixListInboundIPv4 string `json:"prefixListInboundIPv4"`
 	PrefixListInboundIPv6 string `json:"prefixListInboundIPv6"`
 }
@@ -39,4 +42,12 @@ type VPCPeeringW struct {
 	Name string  `json:"name"`
 	VpcA VPCInfo `json:"vpcA"`
 	VpcB VPCInfo `json:"vpcB"`
+}
+
+// MarshalJSON omits read-only VPC names from write payloads.
+func (p VPCPeeringW) MarshalJSON() ([]byte, error) {
+	type alias VPCPeeringW
+	p.VpcA.Name = ""
+	p.VpcB.Name = ""
+	return json.Marshal(alias(p))
 }
