@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"net/http"
 	"net/url"
@@ -118,7 +119,9 @@ func (cred *HTTPCred) loginUser(URL string, redirectCounter int) error {
 
 	req.Header.Set("Content-type", "application/json")
 
+	cred.Lock()
 	client := cred.createHTTPClient()
+	cred.Unlock()
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -126,9 +129,14 @@ func (cred *HTTPCred) loginUser(URL string, redirectCounter int) error {
 	}
 
 	if resp.StatusCode == 301 && redirectCounter > 0 {
-		location, _ := resp.Location()
+		location, err := resp.Location()
+		drainAndClose(resp.Body)
+		if err != nil {
+			return fmt.Errorf("{LoginUser} %s", err)
+		}
 		return cred.loginUser(location.String(), redirectCounter-1)
 	}
+	defer drainAndClose(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("{LoginUser} Authentication failed")
@@ -195,7 +203,11 @@ func (cred *HTTPCred) customBodyRequest(method string, address string, data []by
 	}
 
 	if resp.StatusCode == 301 && redirectCounter > 0 {
-		location, _ := resp.Location()
+		location, err := resp.Location()
+		drainAndClose(resp.Body)
+		if err != nil {
+			return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %s", method, address, err)
+		}
 		return cred.customBodyRequest(method, location.String(), data, redirectCounter-1, contentType)
 	}
 
@@ -301,7 +313,11 @@ func (cred *HTTPCred) getRequest(address string, redirectCounter int) (reply HTT
 	}
 
 	if resp.StatusCode == 301 && redirectCounter > 0 {
-		location, _ := resp.Location()
+		location, err := resp.Location()
+		drainAndClose(resp.Body)
+		if err != nil {
+			return reply, fmt.Errorf("{http.get} [%s] %s", address, err)
+		}
 		return cred.getRequest(location.String(), redirectCounter-1)
 	}
 
@@ -316,13 +332,31 @@ func (cred *HTTPCred) getRequest(address string, redirectCounter int) (reply HTT
 	return reply, err
 }
 
+const maxIdleConnsPerHost = 100
+
+func drainAndClose(body io.ReadCloser) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
+	_ = body.Close()
+}
+
+// createHTTPClient must be called with cred.Mutex held.
 func (cred *HTTPCred) createHTTPClient() http.Client {
-	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: cred.InsecureSkipVerify},
+	if cred.transport == nil || cred.transportInsecure != cred.InsecureSkipVerify {
+		if cred.transport != nil {
+			cred.transport.CloseIdleConnections()
+		}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.MaxIdleConnsPerHost = maxIdleConnsPerHost
+		if tr.MaxIdleConns < maxIdleConnsPerHost {
+			tr.MaxIdleConns = maxIdleConnsPerHost
+		}
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: cred.InsecureSkipVerify}
+		cred.transport = tr
+		cred.transportInsecure = cred.InsecureSkipVerify
 	}
 	return http.Client{
-		Timeout:   time.Duration(time.Duration(cred.Timeout) * time.Second),
-		Transport: tr,
+		Timeout:   time.Duration(cred.Timeout) * time.Second,
+		Transport: cred.transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

@@ -34,6 +34,8 @@ type HTTPCred struct {
 	Timeout            int
 	InsecureSkipVerify bool
 	RedirectCount      int
+	transport          *http.Transport
+	transportInsecure  bool
 }
 
 // HTTPReply represents the structure of the response which has come from Netris API
