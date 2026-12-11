@@ -18,6 +18,7 @@ package inventory
 
 import (
 	"fmt"
+	nethttp "net/http"
 	"net/url"
 	"strconv"
 
@@ -142,11 +143,25 @@ func (c *InventoryClient) GetSkipHealth() ([]*HW, error) {
 	return items, nil
 }
 
+// GetByID returns nil on HTTP 404, or a nil/zero-ID item when the API returns HTTP 200 with empty data.
 func (c *InventoryClient) GetByID(id int) (*HW, error) {
 	address := c.client.URL.String() + v2address.InventoryBase + "/" + strconv.Itoa(id)
-	APIResult, err := c.client.Get(address)
+	reply, err := c.client.GetRequest(address)
 	if err != nil {
 		return nil, fmt.Errorf("{GetInventoryByID} %s", err)
+	}
+	if reply.StatusCode == nethttp.StatusNotFound {
+		return nil, nil
+	}
+	if reply.StatusCode != nethttp.StatusOK {
+		return nil, fmt.Errorf("{GetInventoryByID} HTTP status %d: %s", reply.StatusCode, reply.Data)
+	}
+	APIResult, err := reply.Parse()
+	if err != nil {
+		return nil, fmt.Errorf("{GetInventoryByID} %s", err)
+	}
+	if APIResult == nil || !APIResult.IsSuccess {
+		return nil, fmt.Errorf("{GetInventoryByID} invalid API response: %s", reply.Data)
 	}
 
 	hw, err := parseInventory(APIResult)

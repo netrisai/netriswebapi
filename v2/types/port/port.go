@@ -19,6 +19,7 @@ package port
 import (
 	"encoding/json"
 	"fmt"
+	nethttp "net/http"
 	"net/url"
 	"strconv"
 
@@ -161,19 +162,63 @@ func (c *PortClient) GetBySwId(swId int) ([]*Port, error) {
 	return items, nil
 }
 
+// GetByID returns nil when the API responds with HTTP 404 or the legacy HTTP 500 not-found error.
 func (c *PortClient) GetByID(id int) (*Port, error) {
 	address := c.client.URL.String() + v2address.Ports + "/" + strconv.Itoa(id)
-	APIResult, err := c.client.Get(address)
+	reply, err := c.client.GetRequest(address)
 	if err != nil {
 		return nil, fmt.Errorf("{GetByID} %s", err)
+	}
+	if reply.StatusCode == nethttp.StatusNotFound {
+		return nil, nil
+	}
+	if reply.StatusCode == nethttp.StatusInternalServerError {
+		if isLegacyNotFound(reply.Data, "Invalid port ID") {
+			return nil, nil
+		}
+	}
+	if reply.StatusCode != nethttp.StatusOK {
+		return nil, fmt.Errorf("{GetByID} HTTP status %d: %s", reply.StatusCode, reply.Data)
+	}
+	APIResult, err := reply.Parse()
+	if err != nil {
+		return nil, fmt.Errorf("{GetByID} %s", err)
+	}
+	if APIResult == nil || !APIResult.IsSuccess {
+		return nil, fmt.Errorf("{GetByID} invalid API response: %s", reply.Data)
 	}
 
 	var port *Port
 	err = http.Decode(APIResult.Data, &port)
 	if err != nil {
-		return port, fmt.Errorf("{GetByID} %s", err)
+		return nil, fmt.Errorf("{GetByID} %s", err)
+	}
+	if port == nil || port.ID <= 0 {
+		return nil, fmt.Errorf("{GetByID} invalid response data")
 	}
 	return port, nil
+}
+
+func isLegacyNotFound(data []byte, msg string) bool {
+	var body struct {
+		Message string          `json:"message"`
+		Errors  json.RawMessage `json:"errors"`
+	}
+	if err := json.Unmarshal(data, &body); err != nil {
+		return false
+	}
+	if body.Message == msg {
+		return true
+	}
+	if len(body.Errors) > 0 {
+		var apiErr struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(body.Errors, &apiErr); err == nil && apiErr.Error == msg {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *PortClient) UpdateList(ports []*PortUpdate) (reply http.HTTPReply, err error) {

@@ -19,6 +19,7 @@ package nat
 import (
 	"encoding/json"
 	"fmt"
+	nethttp "net/http"
 	"strconv"
 
 	"github.com/netrisai/netriswebapi/http"
@@ -65,18 +66,35 @@ func (c *Client) Get() ([]*NAT, error) {
 	return items, nil
 }
 
+// GetByID returns nil only when the API responds with HTTP 404.
 func (c *Client) GetByID(id int) (*NAT, error) {
 	address := c.client.URL.String() + v2address.NAT + "/" + strconv.Itoa(id)
-	APIResult, err := c.client.Get(address)
+	reply, err := c.client.GetRequest(address)
 	if err != nil {
 		return nil, fmt.Errorf("{GetNATByID} %s", err)
+	}
+	if reply.StatusCode == nethttp.StatusNotFound {
+		return nil, nil
+	}
+	if reply.StatusCode != nethttp.StatusOK {
+		return nil, fmt.Errorf("{GetNATByID} HTTP status %d: %s", reply.StatusCode, reply.Data)
+	}
+	APIResult, err := reply.Parse()
+	if err != nil {
+		return nil, fmt.Errorf("{GetNATByID} %s", err)
+	}
+	if APIResult == nil || !APIResult.IsSuccess {
+		return nil, fmt.Errorf("{GetNATByID} invalid API response: %s", reply.Data)
 	}
 
-	vnet, err := parseSingle(APIResult)
+	item, err := parseSingle(APIResult)
 	if err != nil {
 		return nil, fmt.Errorf("{GetNATByID} %s", err)
 	}
-	return vnet, nil
+	if item == nil || item.ID <= 0 {
+		return nil, fmt.Errorf("{GetNATByID} invalid response data")
+	}
+	return item, nil
 }
 
 func (c *Client) Add(nat *NATw) (reply http.HTTPReply, err error) {
