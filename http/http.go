@@ -309,21 +309,26 @@ func (cred *HTTPCred) LoginUser() error {
 
 // CustomBodyRequest impelements the POST, PUT, UPDATE requests
 func (cred *HTTPCred) CustomBodyRequest(method string, address string, data []byte) (reply HTTPReply, err error) {
-	return cred.customBodyRequestWithRetry(method, address, data, "")
+	return cred.customBodyRequestWithRetry(method, method, address, data, "")
 }
 
 // CustomBodyRequest impelements the POST, PUT, UPDATE requests
 func (cred *HTTPCred) CustomTextPlainRequest(method string, address string, data []byte) (reply HTTPReply, err error) {
-	return cred.customBodyRequestWithRetry(method, address, data, "text/plain")
+	return cred.customBodyRequestWithRetry(method, method, address, data, "text/plain")
 }
 
-func (cred *HTTPCred) customBodyRequestWithRetry(method string, address string, data []byte, contentType string) (reply HTTPReply, err error) {
+// PostRead sends a POST request that only reads data, such as a lookup
+func (cred *HTTPCred) PostRead(address string, data []byte) (reply HTTPReply, err error) {
+	return cred.customBodyRequestWithRetry(http.MethodPost, http.MethodGet, address, data, "")
+}
+
+func (cred *HTTPCred) customBodyRequestWithRetry(method, retryMethod, address string, data []byte, contentType string) (reply HTTPReply, err error) {
 	maxRetries, minWait, maxWait, redirectCount := cred.retryConfig()
 	hadAmbiguousAttempt := false
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		reply, err = cred.customBodyRequest(method, address, data, redirectCount, contentType)
 		if err != nil {
-			if attempt < maxRetries && shouldRetryRequestError(method, err) {
+			if attempt < maxRetries && shouldRetryRequestError(retryMethod, err) {
 				if !isConnectionRefused(err) && !errors.Is(err, errRequestBuild) {
 					hadAmbiguousAttempt = true
 				}
@@ -338,7 +343,7 @@ func (cred *HTTPCred) customBodyRequestWithRetry(method string, address string, 
 			reply.Data = []byte(`{"isSuccess":true}`)
 			return reply, nil
 		}
-		if attempt < maxRetries && shouldRetryResponse(method, reply.StatusCode, reply.Data) {
+		if attempt < maxRetries && shouldRetryResponse(retryMethod, reply.StatusCode, reply.Data) {
 			if !isPreExecutionMaintenanceResponse(reply.StatusCode, reply.Data) {
 				hadAmbiguousAttempt = true
 			}
@@ -348,11 +353,6 @@ func (cred *HTTPCred) customBodyRequestWithRetry(method string, address string, 
 		return reply, nil
 	}
 	return reply, err
-}
-
-// PostRead sends a POST request that only reads data, such as a lookup
-func (cred *HTTPCred) PostRead(address string, data []byte) (reply HTTPReply, err error) {
-	return cred.customBodyRequest("POST", address, data, cred.RedirectCount, "")
 }
 
 func (cred *HTTPCred) customBodyRequest(method string, address string, data []byte, redirectCounter int, contentType string) (reply HTTPReply, err error) {
