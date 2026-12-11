@@ -19,6 +19,7 @@ package vpcpeerings
 import (
 	"encoding/json"
 	"fmt"
+	nethttp "net/http"
 	"strconv"
 
 	"github.com/netrisai/netriswebapi/http"
@@ -65,16 +66,39 @@ func (c *Client) Get() ([]*VPCPeering, error) {
 	return items, nil
 }
 
+// GetByID returns nil when id <= 0, the API responds with HTTP 404, or the returned ID does not match.
 func (c *Client) GetByID(id int) (*VPCPeering, error) {
+	if id <= 0 {
+		return nil, nil
+	}
 	address := c.client.URL.String() + v2address.VPCPeerings + "/" + strconv.Itoa(id)
-	APIResult, err := c.client.Get(address)
+	reply, err := c.client.GetRequest(address)
 	if err != nil {
 		return nil, fmt.Errorf("{GetVPCPeeringByID} %s", err)
+	}
+	if reply.StatusCode == nethttp.StatusNotFound {
+		return nil, nil
+	}
+	if reply.StatusCode != nethttp.StatusOK {
+		return nil, fmt.Errorf("{GetVPCPeeringByID} HTTP status %d: %s", reply.StatusCode, reply.Data)
+	}
+	APIResult, err := reply.Parse()
+	if err != nil {
+		return nil, fmt.Errorf("{GetVPCPeeringByID} %s", err)
+	}
+	if APIResult == nil || !APIResult.IsSuccess {
+		return nil, fmt.Errorf("{GetVPCPeeringByID} invalid API response: %s", reply.Data)
 	}
 
 	item, err := parseSingle(APIResult)
 	if err != nil {
 		return nil, fmt.Errorf("{GetVPCPeeringByID} %s", err)
+	}
+	if item == nil || item.ID <= 0 {
+		return nil, fmt.Errorf("{GetVPCPeeringByID} invalid response data")
+	}
+	if item.ID != id {
+		return nil, nil
 	}
 	return item, nil
 }
