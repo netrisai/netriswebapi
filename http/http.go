@@ -350,6 +350,11 @@ func (cred *HTTPCred) customBodyRequestWithRetry(method string, address string, 
 	return reply, err
 }
 
+// PostRead sends a POST request that only reads data, such as a lookup
+func (cred *HTTPCred) PostRead(address string, data []byte) (reply HTTPReply, err error) {
+	return cred.customBodyRequest("POST", address, data, cred.RedirectCount, "")
+}
+
 func (cred *HTTPCred) customBodyRequest(method string, address string, data []byte, redirectCounter int, contentType string) (reply HTTPReply, err error) {
 	requestBody := bytes.NewBuffer(data)
 	request, err := http.NewRequest(method, address, requestBody)
