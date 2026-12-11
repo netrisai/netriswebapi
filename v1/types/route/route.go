@@ -86,6 +86,38 @@ func (c *RouteClient) GetByVPC(vpcid int) ([]*Route, error) {
 	return items, nil
 }
 
+// GetByID fetches a route by ID; vpcid <= 0 queries the controller default VPC (matching Get()).
+func (c *RouteClient) GetByID(id, vpcid int) (*Route, error) {
+	if id <= 0 {
+		return nil, nil
+	}
+	address := fmt.Sprintf("%s%s?id=%d", c.client.URL.String(), v1address.Routes, id)
+	if vpcid > 0 {
+		address += fmt.Sprintf("&filterByVpc=%d", vpcid)
+	}
+	APIResult, err := c.client.Get(address)
+	if err != nil {
+		return nil, fmt.Errorf("{GetRouteByID} %s", err)
+	}
+	if APIResult == nil || !APIResult.IsSuccess {
+		msg := "empty response"
+		if APIResult != nil {
+			msg = APIResult.Message
+		}
+		return nil, fmt.Errorf("{GetRouteByID} %s", msg)
+	}
+	items, err := parse(APIResult)
+	if err != nil {
+		return nil, fmt.Errorf("{GetRouteByID} %s", err)
+	}
+	for _, r := range items {
+		if r.ID == id {
+			return r, nil
+		}
+	}
+	return nil, nil
+}
+
 func (c *RouteClient) Add(route *RouteAdd) (reply http.HTTPReply, err error) {
 	js, err := json.Marshal(route)
 	if err != nil {
