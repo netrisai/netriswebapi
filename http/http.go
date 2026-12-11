@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"io/ioutil"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -345,7 +346,24 @@ func (cred *HTTPCred) createHTTPClient() http.Client {
 		if cred.transport != nil {
 			cred.transport.CloseIdleConnections()
 		}
-		tr := http.DefaultTransport.(*http.Transport).Clone()
+		var tr *http.Transport
+		if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+			tr = base.Clone()
+		} else {
+			tr = &http.Transport{
+				Proxy: http.ProxyFromEnvironment,
+				DialContext: (&net.Dialer{
+					Timeout:   30 * time.Second,
+					KeepAlive: 30 * time.Second,
+				}).DialContext,
+				ForceAttemptHTTP2:     true,
+				MaxIdleConns:          maxIdleConnsPerHost,
+				MaxIdleConnsPerHost:   maxIdleConnsPerHost,
+				IdleConnTimeout:       90 * time.Second,
+				TLSHandshakeTimeout:   10 * time.Second,
+				ExpectContinueTimeout: 1 * time.Second,
+			}
+		}
 		tr.MaxIdleConnsPerHost = maxIdleConnsPerHost
 		if tr.MaxIdleConns < maxIdleConnsPerHost {
 			tr.MaxIdleConns = maxIdleConnsPerHost

@@ -161,3 +161,35 @@ func TestHTTPCredRebuildsTransportOnInsecureToggleAndConcurrentLogin(t *testing.
 	}
 	wg.Wait()
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestHTTPCredHandlesNonTransportDefaultTransport(t *testing.T) {
+	orig := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = orig })
+	http.DefaultTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("custom DefaultTransport must not be called directly")
+		return nil, nil
+	})
+
+	srv, _ := countingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"isSuccess":true,"data":[]}`))
+	})
+	cred, err := NewHTTPCredentials(srv.URL, "u", "p", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := cred.GetRequest(srv.URL + "/ok")
+	if err != nil {
+		t.Fatalf("GetRequest failed with custom DefaultTransport: %v", err)
+	}
+	if reply.StatusCode != http.StatusOK {
+		t.Fatalf("StatusCode = %d, want 200", reply.StatusCode)
+	}
+	if cred.transport == nil || cred.transport.MaxIdleConnsPerHost != maxIdleConnsPerHost {
+		t.Fatalf("unexpected fallback transport: %+v", cred.transport)
+	}
+}

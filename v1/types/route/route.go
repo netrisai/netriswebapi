@@ -86,6 +86,7 @@ func (c *RouteClient) GetByVPC(vpcid int) ([]*Route, error) {
 	return items, nil
 }
 
+// GetByID fetches a route by ID; vpcid <= 0 queries the controller default VPC (matching Get()).
 func (c *RouteClient) GetByID(id, vpcid int) (*Route, error) {
 	if id <= 0 {
 		return nil, nil
