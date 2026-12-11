@@ -17,6 +17,7 @@ limitations under the License.
 package http
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -354,6 +355,210 @@ func TestRetryDisabledWhenMaxRetriesZero(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&attempts); got != 1 {
 		t.Fatalf("attempts = %d, want 1", got)
+	}
+}
+
+func TestPostAndPutNotRetriedOn502MaintenanceResponse(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			var attempts int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&attempts, 1)
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(testMaintenanceHTML))
+			}))
+			defer srv.Close()
+
+			cred := newTestCred(t, srv.URL, 3)
+			reply, err := cred.CustomBodyRequest(method, srv.URL+"/api/v2/vpc", []byte(`{"name":"test"}`))
+			if err != nil {
+				t.Fatalf("%s error: %v", method, err)
+			}
+			if reply.StatusCode != http.StatusBadGateway {
+				t.Fatalf("StatusCode = %d, want 502", reply.StatusCode)
+			}
+			if got := atomic.LoadInt32(&attempts); got != 1 {
+				t.Fatalf("attempts = %d, want 1 (must not retry %s on 502 maintenance page)", got, method)
+			}
+		})
+	}
+}
+
+func TestDelete404SynthesisRequiresAmbiguousAttempt(t *testing.T) {
+	t.Run("ECONNREFUSED then 404 returns real 404", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("net.Listen: %v", err)
+		}
+		tcpAddr := ln.Addr().String()
+		_ = ln.Close()
+
+		var attempts int32
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&attempts, 1)
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"isSuccess":false,"message":"Not found"}`))
+		}))
+
+		startDone := make(chan error, 1)
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			rebound, listenErr := net.Listen("tcp", tcpAddr)
+			if listenErr != nil {
+				startDone <- listenErr
+				return
+			}
+			srv.Listener = rebound
+			srv.Start()
+			startDone <- nil
+		}()
+
+		baseURL := "http://" + tcpAddr
+		cred := newTestCred(t, baseURL, 3)
+		cred.RetryMinWait = 100 * time.Millisecond
+		cred.RetryMaxWait = 100 * time.Millisecond
+
+		start := time.Now()
+		reply, reqErr := cred.Delete(baseURL+"/api/v2/vnet/42", nil)
+		elapsed := time.Since(start)
+
+		if listenErr := <-startDone; listenErr != nil {
+			t.Fatalf("re-listen %s: %v", tcpAddr, listenErr)
+		}
+		defer srv.Close()
+
+		if reqErr != nil {
+			t.Fatalf("Delete failed: %v", reqErr)
+		}
+		if elapsed < 45*time.Millisecond {
+			t.Fatalf("elapsed %v too short; expected initial ECONNREFUSED retry", elapsed)
+		}
+		if reply.StatusCode != http.StatusNotFound {
+			t.Fatalf("StatusCode = %d, want 404", reply.StatusCode)
+		}
+		if got := atomic.LoadInt32(&attempts); got != 1 {
+			t.Fatalf("attempts = %d, want 1", got)
+		}
+	})
+
+	t.Run("503 maintenance then 404 returns real 404", func(t *testing.T) {
+		var attempts int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if atomic.AddInt32(&attempts, 1) == 1 {
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(testMaintenanceHTML))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		cred := newTestCred(t, srv.URL, 3)
+		reply, err := cred.Delete(srv.URL+"/api/v2/vnet/42", nil)
+		if err != nil {
+			t.Fatalf("Delete failed: %v", err)
+		}
+		if reply.StatusCode != http.StatusNotFound {
+			t.Fatalf("StatusCode = %d, want 404", reply.StatusCode)
+		}
+		if got := atomic.LoadInt32(&attempts); got != 2 {
+			t.Fatalf("attempts = %d, want 2", got)
+		}
+	})
+
+	t.Run("502 maintenance then 404 yields synthetic 200", func(t *testing.T) {
+		var attempts int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if atomic.AddInt32(&attempts, 1) == 1 {
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(testMaintenanceHTML))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		cred := newTestCred(t, srv.URL, 3)
+		reply, err := cred.Delete(srv.URL+"/api/v2/vnet/42", nil)
+		if err != nil {
+			t.Fatalf("Delete failed: %v", err)
+		}
+		if reply.StatusCode != http.StatusOK {
+			t.Fatalf("StatusCode = %d, want 200", reply.StatusCode)
+		}
+		parsed, err := reply.Parse()
+		if err != nil || !parsed.IsSuccess {
+			t.Fatalf("reply.Parse() = (%+v, %v), want IsSuccess=true", parsed, err)
+		}
+		if got := atomic.LoadInt32(&attempts); got != 2 {
+			t.Fatalf("attempts = %d, want 2", got)
+		}
+	})
+
+	t.Run("timeout then 404 yields synthetic 200", func(t *testing.T) {
+		var attempts int32
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if atomic.AddInt32(&attempts, 1) == 1 {
+				<-release
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer func() {
+			close(release)
+			srv.Close()
+		}()
+
+		cred := newTestCred(t, srv.URL, 3)
+		cred.Timeout = 1
+		reply, err := cred.Delete(srv.URL+"/api/v2/vnet/42", nil)
+		if err != nil {
+			t.Fatalf("Delete failed: %v", err)
+		}
+		if reply.StatusCode != http.StatusOK {
+			t.Fatalf("StatusCode = %d, want 200", reply.StatusCode)
+		}
+		parsed, err := reply.Parse()
+		if err != nil || !parsed.IsSuccess {
+			t.Fatalf("reply.Parse() = (%+v, %v), want IsSuccess=true", parsed, err)
+		}
+		if got := atomic.LoadInt32(&attempts); got != 2 {
+			t.Fatalf("attempts = %d, want 2", got)
+		}
+	})
+}
+
+func TestInvalidRedirectNotRetried(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			var attempts int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&attempts, 1)
+				w.WriteHeader(http.StatusMovedPermanently)
+			}))
+			defer srv.Close()
+
+			cred := newTestCred(t, srv.URL, 3)
+			var err error
+			if method == http.MethodGet {
+				_, err = cred.GetRequest(srv.URL + "/api/v2/sites")
+			} else {
+				_, err = cred.Delete(srv.URL+"/api/v2/vnet/42", nil)
+			}
+			if err == nil {
+				t.Fatalf("%s: expected error for 301 without Location", method)
+			}
+			if !errors.Is(err, errRequestBuild) {
+				t.Fatalf("%s: error %v does not wrap errRequestBuild", method, err)
+			}
+			if got := atomic.LoadInt32(&attempts); got != 1 {
+				t.Fatalf("%s: attempts = %d, want 1", method, got)
+			}
+		})
 	}
 }
 

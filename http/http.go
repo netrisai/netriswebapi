@@ -159,12 +159,7 @@ func isMaintenanceResponse(statusCode int, body []byte) bool {
 }
 
 func isPreExecutionMaintenanceResponse(statusCode int, body []byte) bool {
-	switch statusCode {
-	case http.StatusBadGateway, http.StatusServiceUnavailable:
-		return bytes.Contains(body, []byte(maintenanceMarker))
-	default:
-		return false
-	}
+	return statusCode == http.StatusServiceUnavailable && bytes.Contains(body, []byte(maintenanceMarker))
 }
 
 func isTransientStatus(statusCode int) bool {
@@ -324,22 +319,29 @@ func (cred *HTTPCred) CustomTextPlainRequest(method string, address string, data
 
 func (cred *HTTPCred) customBodyRequestWithRetry(method string, address string, data []byte, contentType string) (reply HTTPReply, err error) {
 	maxRetries, minWait, maxWait, redirectCount := cred.retryConfig()
+	hadAmbiguousAttempt := false
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		reply, err = cred.customBodyRequest(method, address, data, redirectCount, contentType)
 		if err != nil {
 			if attempt < maxRetries && shouldRetryRequestError(method, err) {
+				if !isConnectionRefused(err) && !errors.Is(err, errRequestBuild) {
+					hadAmbiguousAttempt = true
+				}
 				time.Sleep(retryDelay(attempt, minWait, maxWait))
 				continue
 			}
 			return reply, err
 		}
-		if strings.EqualFold(method, http.MethodDelete) && attempt > 0 && reply.StatusCode == http.StatusNotFound {
+		if strings.EqualFold(method, http.MethodDelete) && hadAmbiguousAttempt && reply.StatusCode == http.StatusNotFound {
 			reply.StatusCode = http.StatusOK
 			reply.Status = "200 OK"
 			reply.Data = []byte(`{"isSuccess":true}`)
 			return reply, nil
 		}
 		if attempt < maxRetries && shouldRetryResponse(method, reply.StatusCode, reply.Data) {
+			if !isPreExecutionMaintenanceResponse(reply.StatusCode, reply.Data) {
+				hadAmbiguousAttempt = true
+			}
 			time.Sleep(retryDelay(attempt, minWait, maxWait))
 			continue
 		}
@@ -381,7 +383,7 @@ func (cred *HTTPCred) customBodyRequest(method string, address string, data []by
 		if locErr == nil && location != nil {
 			return cred.customBodyRequest(method, location.String(), data, redirectCounter-1, contentType)
 		}
-		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] invalid redirect: %w", method, address, locErr)
+		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w: invalid redirect: %w", method, address, errRequestBuild, locErr)
 	}
 
 	reply.StatusCode = resp.StatusCode
@@ -508,7 +510,7 @@ func (cred *HTTPCred) getRequest(address string, redirectCounter int) (reply HTT
 		if locErr == nil && location != nil {
 			return cred.getRequest(location.String(), redirectCounter-1)
 		}
-		return reply, fmt.Errorf("{http.get} [%s] invalid redirect: %w", address, locErr)
+		return reply, fmt.Errorf("{http.get} [%s] %w: invalid redirect: %w", address, errRequestBuild, locErr)
 	}
 
 	reply.StatusCode = resp.StatusCode
