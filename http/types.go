@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"time"
 )
 
 // HTTPCred stores the credentials for connect to http server. User, Password, HTTP Clien e.t.c
@@ -34,6 +35,9 @@ type HTTPCred struct {
 	Timeout            int
 	InsecureSkipVerify bool
 	RedirectCount      int
+	MaxRetries         int
+	RetryMinWait       time.Duration
+	RetryMaxWait       time.Duration
 }
 
 // HTTPReply represents the structure of the response which has come from Netris API
