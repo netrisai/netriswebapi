@@ -156,6 +156,42 @@ func TestGetByID(t *testing.T) {
 		}
 	})
 
+	t.Run("non-positive id returns nil nil without request", func(t *testing.T) {
+		for _, id := range []int{0, -1} {
+			requests := 0
+			c := newTestClient(t, func(w nethttp.ResponseWriter, r *nethttp.Request) {
+				requests++
+				w.WriteHeader(nethttp.StatusOK)
+			})
+
+			got, err := c.GetByID(id)
+			if err != nil {
+				t.Fatalf("GetByID(%d) error = %v, want nil", id, err)
+			}
+			if got != nil {
+				t.Fatalf("GetByID(%d) item = %+v, want nil", id, got)
+			}
+			if requests != 0 {
+				t.Fatalf("GetByID(%d) made %d requests, want 0", id, requests)
+			}
+		}
+	})
+
+	t.Run("mismatched id returns nil nil", func(t *testing.T) {
+		c := newTestClient(t, func(w nethttp.ResponseWriter, r *nethttp.Request) {
+			w.WriteHeader(nethttp.StatusOK)
+			_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":99,"name":"other-peer"}}`))
+		})
+
+		got, err := c.GetByID(12)
+		if err != nil {
+			t.Fatalf("GetByID(mismatch) error = %v, want nil", err)
+		}
+		if got != nil {
+			t.Fatalf("GetByID(mismatch) item = %+v, want nil", got)
+		}
+	})
+
 	t.Run("empty data or zero id returns error", func(t *testing.T) {
 		c := newTestClient(t, func(w nethttp.ResponseWriter, r *nethttp.Request) {
 			w.WriteHeader(nethttp.StatusOK)
