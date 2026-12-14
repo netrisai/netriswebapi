@@ -66,7 +66,7 @@ func (c *Client) Get() ([]*VPCPeering, error) {
 	return items, nil
 }
 
-// GetByID returns nil when id <= 0, the API responds with HTTP 404, or the returned ID does not match.
+// GetByID returns nil when id <= 0 or the API responds with HTTP 404.
 func (c *Client) GetByID(id int) (*VPCPeering, error) {
 	if id <= 0 {
 		return nil, nil
@@ -98,7 +98,7 @@ func (c *Client) GetByID(id int) (*VPCPeering, error) {
 		return nil, fmt.Errorf("{GetVPCPeeringByID} invalid response data")
 	}
 	if item.ID != id {
-		return nil, nil
+		return nil, fmt.Errorf("{GetVPCPeeringByID} mismatched ID: requested %d, got %d", id, item.ID)
 	}
 	return item, nil
 }

@@ -177,15 +177,15 @@ func TestGetByID(t *testing.T) {
 		}
 	})
 
-	t.Run("mismatched id returns nil nil", func(t *testing.T) {
+	t.Run("mismatched id returns error", func(t *testing.T) {
 		c := newTestClient(t, func(w nethttp.ResponseWriter, r *nethttp.Request) {
 			w.WriteHeader(nethttp.StatusOK)
 			_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":99,"name":"other-peer"}}`))
 		})
 
-		got, err := c.GetByID(12)
-		if err != nil {
-			t.Fatalf("GetByID(mismatch) error = %v, want nil", err)
+		got, err := c.GetByID(42)
+		if err == nil {
+			t.Fatalf("GetByID(mismatch) error = nil, want error (got %+v)", got)
 		}
 		if got != nil {
 			t.Fatalf("GetByID(mismatch) item = %+v, want nil", got)
