@@ -195,37 +195,122 @@ func TestPostAndPutNotRetriedOnBackend5xx(t *testing.T) {
 
 func TestPostAndPutRetriedOnMaintenanceResponse(t *testing.T) {
 	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		for _, contentType := range []string{"text/html", "text/html; charset=utf-8"} {
+			t.Run(method+"_"+contentType, func(t *testing.T) {
+				var attempts int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if atomic.AddInt32(&attempts, 1) <= 2 {
+						w.Header().Set("Content-Type", contentType)
+						w.WriteHeader(http.StatusServiceUnavailable)
+						_, _ = w.Write([]byte(testMaintenanceHTML))
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":7}}`))
+				}))
+				defer srv.Close()
+
+				cred := newTestCred(t, srv.URL, 3)
+				var reply HTTPReply
+				var err error
+				if method == http.MethodPost {
+					reply, err = cred.Post(srv.URL+"/api/v2/vpc", []byte(`{"name":"test"}`))
+				} else {
+					reply, err = cred.Put(srv.URL+"/api/v2/vpc/7", []byte(`{"name":"test"}`))
+				}
+				if err != nil {
+					t.Fatalf("%s failed: %v", method, err)
+				}
+				if reply.StatusCode != http.StatusOK {
+					t.Fatalf("StatusCode = %d, want 200", reply.StatusCode)
+				}
+				if got := atomic.LoadInt32(&attempts); got != 3 {
+					t.Fatalf("attempts = %d, want 3", got)
+				}
+			})
+		}
+	}
+}
+
+func TestPostAndPutNotRetriedOn503NonHTMLMaintenanceMarker(t *testing.T) {
+	jsonMaintenance := `{"isSuccess":false,"message":"Netris controller is inaccessible due to maintenance"}`
+	cases := []struct {
+		name        string
+		contentType string
+		body        string
+	}{
+		{name: "application_json", contentType: "application/json", body: jsonMaintenance},
+		{name: "application_json_charset", contentType: "application/json; charset=utf-8", body: jsonMaintenance},
+		{name: "problem_json", contentType: "application/problem+json", body: jsonMaintenance},
+		{name: "text_plain", contentType: "text/plain", body: testMaintenanceHTML},
+		{name: "html_type_with_json_body", contentType: "text/html", body: jsonMaintenance},
+	}
+
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		for _, tc := range cases {
+			t.Run(method+"_"+tc.name, func(t *testing.T) {
+				var attempts int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					atomic.AddInt32(&attempts, 1)
+					w.Header().Set("Content-Type", tc.contentType)
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+
+				cred := newTestCred(t, srv.URL, 3)
+				var reply HTTPReply
+				var err error
+				if method == http.MethodPost {
+					reply, err = cred.Post(srv.URL+"/api/v2/vpc", []byte(`{"name":"test"}`))
+				} else {
+					reply, err = cred.Put(srv.URL+"/api/v2/vpc/7", []byte(`{"name":"test"}`))
+				}
+				if err != nil {
+					t.Fatalf("%s error: %v", method, err)
+				}
+				if reply.StatusCode != http.StatusServiceUnavailable {
+					t.Fatalf("StatusCode = %d, want 503", reply.StatusCode)
+				}
+				if got := atomic.LoadInt32(&attempts); got != 1 {
+					t.Fatalf("attempts = %d, want 1 (must not retry %s on 503 %s)", got, method, tc.contentType)
+				}
+			})
+		}
+	}
+}
+
+func TestPostAndPutNotRetriedOnDroppedResponseAfterWrite(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
 		t.Run(method, func(t *testing.T) {
 			var attempts int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if atomic.AddInt32(&attempts, 1) <= 2 {
-					w.Header().Set("Content-Type", "text/html")
-					w.WriteHeader(http.StatusServiceUnavailable)
-					_, _ = w.Write([]byte(testMaintenanceHTML))
+				atomic.AddInt32(&attempts, 1)
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					t.Error("ResponseWriter does not implement http.Hijacker")
 					return
 				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":7}}`))
+				conn, _, err := hj.Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
 			}))
 			defer srv.Close()
 
 			cred := newTestCred(t, srv.URL, 3)
-			var reply HTTPReply
 			var err error
 			if method == http.MethodPost {
-				reply, err = cred.Post(srv.URL+"/api/v2/vpc", []byte(`{"name":"test"}`))
+				_, err = cred.Post(srv.URL+"/api/v2/vpc", []byte(`{"name":"test"}`))
 			} else {
-				reply, err = cred.Put(srv.URL+"/api/v2/vpc/7", []byte(`{"name":"test"}`))
+				_, err = cred.Put(srv.URL+"/api/v2/vpc/7", []byte(`{"name":"test"}`))
 			}
-			if err != nil {
-				t.Fatalf("%s failed: %v", method, err)
+			if err == nil {
+				t.Fatalf("%s: expected error on dropped connection", method)
 			}
-			if reply.StatusCode != http.StatusOK {
-				t.Fatalf("StatusCode = %d, want 200", reply.StatusCode)
-			}
-			if got := atomic.LoadInt32(&attempts); got != 3 {
-				t.Fatalf("attempts = %d, want 3", got)
+			if got := atomic.LoadInt32(&attempts); got != 1 {
+				t.Fatalf("attempts = %d, want 1 (must not retry %s after response lost)", got, method)
 			}
 		})
 	}
@@ -462,6 +547,36 @@ func TestDelete404SynthesisRequiresAmbiguousAttempt(t *testing.T) {
 		}
 		if reply.StatusCode != http.StatusNotFound {
 			t.Fatalf("StatusCode = %d, want 404", reply.StatusCode)
+		}
+		if got := atomic.LoadInt32(&attempts); got != 2 {
+			t.Fatalf("attempts = %d, want 2", got)
+		}
+	})
+
+	t.Run("503 JSON maintenance marker then 404 yields synthetic 200", func(t *testing.T) {
+		var attempts int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if atomic.AddInt32(&attempts, 1) == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"isSuccess":false,"message":"Netris controller is inaccessible due to maintenance"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		cred := newTestCred(t, srv.URL, 3)
+		reply, err := cred.Delete(srv.URL+"/api/v2/vnet/42", nil)
+		if err != nil {
+			t.Fatalf("Delete failed: %v", err)
+		}
+		if reply.StatusCode != http.StatusOK {
+			t.Fatalf("StatusCode = %d, want 200", reply.StatusCode)
+		}
+		parsed, err := reply.Parse()
+		if err != nil || !parsed.IsSuccess {
+			t.Fatalf("reply.Parse() = (%+v, %v), want IsSuccess=true", parsed, err)
 		}
 		if got := atomic.LoadInt32(&attempts); got != 2 {
 			t.Fatalf("attempts = %d, want 2", got)

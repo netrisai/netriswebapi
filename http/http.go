@@ -23,8 +23,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"math/rand"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -149,17 +151,36 @@ func retryDelay(attempt int, minWait, maxWait time.Duration) time.Duration {
 	return half + time.Duration(rand.Int63n(int64(half)+1))
 }
 
-func isMaintenanceResponse(statusCode int, body []byte) bool {
+func isMaintenanceHTML(contentType string, body []byte) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return false
+	}
+	if mediaType != "text/html" && mediaType != "application/xhtml+xml" {
+		return false
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 || trimmed[0] != '<' {
+		return false
+	}
+	lower := bytes.ToLower(trimmed)
+	if !bytes.Contains(lower, []byte("<html")) && !bytes.Contains(lower, []byte("<!doctype html")) {
+		return false
+	}
+	return bytes.Contains(body, []byte(maintenanceMarker))
+}
+
+func isMaintenanceResponse(statusCode int, contentType string, body []byte) bool {
 	switch statusCode {
 	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return bytes.Contains(body, []byte(maintenanceMarker))
+		return isMaintenanceHTML(contentType, body)
 	default:
 		return false
 	}
 }
 
-func isPreExecutionMaintenanceResponse(statusCode int, body []byte) bool {
-	return statusCode == http.StatusServiceUnavailable && bytes.Contains(body, []byte(maintenanceMarker))
+func isPreExecutionMaintenanceResponse(statusCode int, contentType string, body []byte) bool {
+	return statusCode == http.StatusServiceUnavailable && isMaintenanceHTML(contentType, body)
 }
 
 func isTransientStatus(statusCode int) bool {
@@ -198,12 +219,12 @@ func shouldRetryRequestError(method string, err error) bool {
 	}
 }
 
-func shouldRetryResponse(method string, statusCode int, body []byte) bool {
+func shouldRetryResponse(method string, statusCode int, contentType string, body []byte) bool {
 	switch strings.ToUpper(method) {
 	case http.MethodGet, http.MethodDelete:
-		return isTransientStatus(statusCode) || isMaintenanceResponse(statusCode, body)
+		return isTransientStatus(statusCode) || isMaintenanceResponse(statusCode, contentType, body)
 	default:
-		return isPreExecutionMaintenanceResponse(statusCode, body)
+		return isPreExecutionMaintenanceResponse(statusCode, contentType, body)
 	}
 }
 
@@ -238,12 +259,12 @@ func (cred *HTTPCred) setCookie(sessionID string) {
 	cred.Cookies = []http.Cookie{{Name: "connect.sid", Value: sessionID}}
 }
 
-func (cred *HTTPCred) loginUserOnce(URL string, redirectCounter int) (statusCode int, body []byte, err error) {
+func (cred *HTTPCred) loginUserOnce(URL string, redirectCounter int) (statusCode int, contentType string, body []byte, err error) {
 	reqData := fmt.Sprintf(`{"user": "%s", "password": "%s", "auth_scheme_id": 1}`, cred.LoginData.Login, cred.LoginData.Password)
 
 	req, err := http.NewRequest("POST", URL, bytes.NewBufferString(reqData))
 	if err != nil {
-		return 0, nil, fmt.Errorf("{LoginUser} %w: %w", errRequestBuild, err)
+		return 0, "", nil, fmt.Errorf("{LoginUser} %w: %w", errRequestBuild, err)
 	}
 
 	req.Header.Set("Content-type", "application/json")
@@ -251,26 +272,26 @@ func (cred *HTTPCred) loginUserOnce(URL string, redirectCounter int) (statusCode
 	cred.Lock()
 	client := cred.createHTTPClient()
 	cred.Unlock()
-	defer client.CloseIdleConnections()
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("{LoginUser} %w", err)
+		return 0, "", nil, fmt.Errorf("{LoginUser} %w", err)
 	}
 
 	if resp.StatusCode == 301 && redirectCounter > 0 {
 		location, locErr := resp.Location()
-		resp.Body.Close()
+		drainAndClose(resp.Body)
 		if locErr == nil && location != nil {
 			return cred.loginUserOnce(location.String(), redirectCounter-1)
 		}
-		return resp.StatusCode, nil, fmt.Errorf("{LoginUser} invalid redirect: %w", locErr)
+		return resp.StatusCode, "", nil, fmt.Errorf("{LoginUser} invalid redirect: %w", locErr)
 	}
 	defer resp.Body.Close()
 
+	contentType = resp.Header.Get("Content-Type")
 	body, _ = ioutil.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, body, fmt.Errorf("{LoginUser} Authentication failed")
+		return resp.StatusCode, contentType, body, fmt.Errorf("{LoginUser} Authentication failed")
 	}
 
 	cred.Lock()
@@ -283,7 +304,7 @@ func (cred *HTTPCred) loginUserOnce(URL string, redirectCounter int) (statusCode
 	}
 	cred.Cookies = cookies
 	cred.Unlock()
-	return resp.StatusCode, body, nil
+	return resp.StatusCode, contentType, body, nil
 }
 
 // LoginUser login the user and get the cookies for future use
@@ -293,12 +314,13 @@ func (cred *HTTPCred) LoginUser() error {
 	var err error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		var statusCode int
+		var contentType string
 		var body []byte
-		statusCode, body, err = cred.loginUserOnce(URL, redirectCount)
+		statusCode, contentType, body, err = cred.loginUserOnce(URL, redirectCount)
 		if err == nil {
 			return nil
 		}
-		retryable := (statusCode == 0 && !isPermanentRequestError(err)) || isTransientStatus(statusCode) || isMaintenanceResponse(statusCode, body)
+		retryable := (statusCode == 0 && !isPermanentRequestError(err)) || isTransientStatus(statusCode) || isMaintenanceResponse(statusCode, contentType, body)
 		if !retryable || attempt == maxRetries {
 			return err
 		}
@@ -326,7 +348,8 @@ func (cred *HTTPCred) customBodyRequestWithRetry(method, retryMethod, address st
 	maxRetries, minWait, maxWait, redirectCount := cred.retryConfig()
 	hadAmbiguousAttempt := false
 	for attempt := 0; attempt <= maxRetries; attempt++ {
-		reply, err = cred.customBodyRequest(method, address, data, redirectCount, contentType)
+		var respContentType string
+		reply, respContentType, err = cred.customBodyRequest(method, address, data, redirectCount, contentType)
 		if err != nil {
 			if attempt < maxRetries && shouldRetryRequestError(retryMethod, err) {
 				if !isConnectionRefused(err) && !errors.Is(err, errRequestBuild) {
@@ -343,8 +366,8 @@ func (cred *HTTPCred) customBodyRequestWithRetry(method, retryMethod, address st
 			reply.Data = []byte(`{"isSuccess":true}`)
 			return reply, nil
 		}
-		if attempt < maxRetries && shouldRetryResponse(retryMethod, reply.StatusCode, reply.Data) {
-			if !isPreExecutionMaintenanceResponse(reply.StatusCode, reply.Data) {
+		if attempt < maxRetries && shouldRetryResponse(retryMethod, reply.StatusCode, respContentType, reply.Data) {
+			if !isPreExecutionMaintenanceResponse(reply.StatusCode, respContentType, reply.Data) {
 				hadAmbiguousAttempt = true
 			}
 			time.Sleep(retryDelay(attempt, minWait, maxWait))
@@ -355,11 +378,11 @@ func (cred *HTTPCred) customBodyRequestWithRetry(method, retryMethod, address st
 	return reply, err
 }
 
-func (cred *HTTPCred) customBodyRequest(method string, address string, data []byte, redirectCounter int, contentType string) (reply HTTPReply, err error) {
+func (cred *HTTPCred) customBodyRequest(method string, address string, data []byte, redirectCounter int, contentType string) (reply HTTPReply, respContentType string, err error) {
 	requestBody := bytes.NewBuffer(data)
 	request, err := http.NewRequest(method, address, requestBody)
 	if err != nil {
-		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w: %w", method, address, errRequestBuild, err)
+		return reply, "", fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w: %w", method, address, errRequestBuild, err)
 	}
 
 	request.Header.Set("Content-type", contentType)
@@ -375,32 +398,32 @@ func (cred *HTTPCred) customBodyRequest(method string, address string, data []by
 	}
 	client := cred.createHTTPClient()
 	cred.Unlock()
-	defer client.CloseIdleConnections()
 
 	resp, err := client.Do(request)
 	if err != nil {
-		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w", method, address, err)
+		return reply, "", fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w", method, address, err)
 	}
 
 	if resp.StatusCode == 301 && redirectCounter > 0 {
 		location, locErr := resp.Location()
-		resp.Body.Close()
+		drainAndClose(resp.Body)
 		if locErr == nil && location != nil {
 			return cred.customBodyRequest(method, location.String(), data, redirectCounter-1, contentType)
 		}
-		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w: invalid redirect: %w", method, address, errRequestBuild, locErr)
+		return reply, "", fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w: invalid redirect: %w", method, address, errRequestBuild, locErr)
 	}
 
 	reply.StatusCode = resp.StatusCode
 	reply.Status = resp.Status
+	respContentType = resp.Header.Get("Content-Type")
 
 	defer resp.Body.Close()
 	reply.Data, err = ioutil.ReadAll(resp.Body)
 	if err != nil {
-		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w", method, address, err)
+		return reply, respContentType, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w", method, address, err)
 	}
 
-	return reply, nil
+	return reply, respContentType, nil
 }
 
 // Post custom request
@@ -471,7 +494,8 @@ func (cred *HTTPCred) Get(address string) (*APIResponse, error) {
 func (cred *HTTPCred) GetRequest(address string) (reply HTTPReply, err error) {
 	maxRetries, minWait, maxWait, redirectCount := cred.retryConfig()
 	for attempt := 0; attempt <= maxRetries; attempt++ {
-		reply, err = cred.getRequest(address, redirectCount)
+		var respContentType string
+		reply, respContentType, err = cred.getRequest(address, redirectCount)
 		if err != nil {
 			if attempt < maxRetries && shouldRetryRequestError(http.MethodGet, err) {
 				time.Sleep(retryDelay(attempt, minWait, maxWait))
@@ -479,7 +503,7 @@ func (cred *HTTPCred) GetRequest(address string) (reply HTTPReply, err error) {
 			}
 			return reply, err
 		}
-		if attempt < maxRetries && shouldRetryResponse(http.MethodGet, reply.StatusCode, reply.Data) {
+		if attempt < maxRetries && shouldRetryResponse(http.MethodGet, reply.StatusCode, respContentType, reply.Data) {
 			time.Sleep(retryDelay(attempt, minWait, maxWait))
 			continue
 		}
@@ -488,10 +512,10 @@ func (cred *HTTPCred) GetRequest(address string) (reply HTTPReply, err error) {
 	return reply, err
 }
 
-func (cred *HTTPCred) getRequest(address string, redirectCounter int) (reply HTTPReply, err error) {
+func (cred *HTTPCred) getRequest(address string, redirectCounter int) (reply HTTPReply, respContentType string, err error) {
 	request, err := http.NewRequest("GET", address, nil)
 	if err != nil {
-		return reply, fmt.Errorf("{http.get} [%s] %w: %w", address, errRequestBuild, err)
+		return reply, "", fmt.Errorf("{http.get} [%s] %w: %w", address, errRequestBuild, err)
 	}
 
 	request.Header.Set("Content-type", "application/json")
@@ -502,31 +526,36 @@ func (cred *HTTPCred) getRequest(address string, redirectCounter int) (reply HTT
 	}
 	client := cred.createHTTPClient()
 	cred.Unlock()
-	defer client.CloseIdleConnections()
 
 	resp, err := client.Do(request)
 	if err != nil {
-		return reply, fmt.Errorf("{http.get} [%s] %w", address, err)
+		return reply, "", fmt.Errorf("{http.get} [%s] %w", address, err)
 	}
 
 	if resp.StatusCode == 301 && redirectCounter > 0 {
 		location, locErr := resp.Location()
-		resp.Body.Close()
+		drainAndClose(resp.Body)
 		if locErr == nil && location != nil {
 			return cred.getRequest(location.String(), redirectCounter-1)
 		}
-		return reply, fmt.Errorf("{http.get} [%s] %w: invalid redirect: %w", address, errRequestBuild, locErr)
+		return reply, "", fmt.Errorf("{http.get} [%s] %w: invalid redirect: %w", address, errRequestBuild, locErr)
 	}
 
 	reply.StatusCode = resp.StatusCode
 	reply.Status = resp.Status
+	respContentType = resp.Header.Get("Content-Type")
 
 	defer resp.Body.Close()
 	reply.Data, err = ioutil.ReadAll(resp.Body)
 	if err != nil {
-		return reply, fmt.Errorf("{http.get} [%s] %w", address, err)
+		return reply, respContentType, fmt.Errorf("{http.get} [%s] %w", address, err)
 	}
-	return reply, err
+	return reply, respContentType, err
+}
+
+func drainAndClose(body io.ReadCloser) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
+	_ = body.Close()
 }
 
 func (cred *HTTPCred) createHTTPClient() http.Client {
