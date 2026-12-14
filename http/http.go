@@ -272,6 +272,8 @@ func (cred *HTTPCred) loginUserOnce(URL string, redirectCounter int) (statusCode
 	cred.Lock()
 	client := cred.createHTTPClient()
 	cred.Unlock()
+	// Close per-request transport idle connections; remove when rebasing onto shared pooled transport (#60).
+	defer client.CloseIdleConnections()
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -398,6 +400,8 @@ func (cred *HTTPCred) customBodyRequest(method string, address string, data []by
 	}
 	client := cred.createHTTPClient()
 	cred.Unlock()
+	// Close per-request transport idle connections; remove when rebasing onto shared pooled transport (#60).
+	defer client.CloseIdleConnections()
 
 	resp, err := client.Do(request)
 	if err != nil {
@@ -526,6 +530,8 @@ func (cred *HTTPCred) getRequest(address string, redirectCounter int) (reply HTT
 	}
 	client := cred.createHTTPClient()
 	cred.Unlock()
+	// Close per-request transport idle connections; remove when rebasing onto shared pooled transport (#60).
+	defer client.CloseIdleConnections()
 
 	resp, err := client.Do(request)
 	if err != nil {

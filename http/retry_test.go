@@ -690,3 +690,51 @@ func TestRetryDelayBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestSequentialRequestsCloseIdleConnections(t *testing.T) {
+	var opened, closed int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"isSuccess":true,"data":[]}`))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			atomic.AddInt32(&opened, 1)
+		case http.StateClosed:
+			atomic.AddInt32(&closed, 1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	cred := newTestCred(t, srv.URL, 0)
+	if err := cred.LoginUser(); err != nil {
+		t.Fatalf("LoginUser: %v", err)
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := cred.GetRequest(srv.URL + "/api/v2/sites"); err != nil {
+			t.Fatalf("GetRequest #%d: %v", i, err)
+		}
+		if _, err := cred.Post(srv.URL+"/api/v2/sites", []byte(`{}`)); err != nil {
+			t.Fatalf("Post #%d: %v", i, err)
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if atomic.LoadInt32(&closed) == atomic.LoadInt32(&opened) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	gotOpened := atomic.LoadInt32(&opened)
+	gotClosed := atomic.LoadInt32(&closed)
+	if gotOpened == 0 {
+		t.Fatalf("expected opened connections > 0")
+	}
+	if gotClosed != gotOpened {
+		t.Fatalf("leaked idle connections: opened=%d closed=%d", gotOpened, gotClosed)
+	}
+}
