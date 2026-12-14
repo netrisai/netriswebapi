@@ -89,7 +89,7 @@ func (c *RouteClient) GetByVPC(vpcid int) ([]*Route, error) {
 // GetByID fetches a route by ID; vpcid <= 0 queries the controller default VPC (matching Get()).
 func (c *RouteClient) GetByID(id, vpcid int) (*Route, error) {
 	if id <= 0 {
-		return nil, nil
+		return nil, fmt.Errorf("{GetRouteByID} invalid route ID %d", id)
 	}
 	address := fmt.Sprintf("%s%s?id=%d", c.client.URL.String(), v1address.Routes, id)
 	if vpcid > 0 {
@@ -103,19 +103,38 @@ func (c *RouteClient) GetByID(id, vpcid int) (*Route, error) {
 		msg := "empty response"
 		if APIResult != nil {
 			msg = APIResult.Message
+			if msg == "" {
+				msg = "unsuccessful API response"
+			}
 		}
 		return nil, fmt.Errorf("{GetRouteByID} %s", msg)
+	}
+	rawItems, ok := APIResult.Data.([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("{GetRouteByID} invalid response data")
+	}
+	if len(rawItems) == 0 {
+		return nil, nil
+	}
+	for _, raw := range rawItems {
+		if _, ok := raw.(map[string]interface{}); !ok {
+			return nil, fmt.Errorf("{GetRouteByID} invalid route entry in response data")
+		}
 	}
 	items, err := parse(APIResult)
 	if err != nil {
 		return nil, fmt.Errorf("{GetRouteByID} %s", err)
 	}
+	var match *Route
 	for _, r := range items {
-		if r.ID == id {
-			return r, nil
+		if r == nil || r.ID <= 0 {
+			return nil, fmt.Errorf("{GetRouteByID} invalid route entry in response data")
+		}
+		if r.ID == id && match == nil {
+			match = r
 		}
 	}
-	return nil, nil
+	return match, nil
 }
 
 func (c *RouteClient) Add(route *RouteAdd) (reply http.HTTPReply, err error) {

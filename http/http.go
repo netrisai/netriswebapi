@@ -351,7 +351,6 @@ func (cred *HTTPCred) createHTTPClient() http.Client {
 			tr = base.Clone()
 		} else {
 			tr = &http.Transport{
-				Proxy: http.ProxyFromEnvironment,
 				DialContext: (&net.Dialer{
 					Timeout:   30 * time.Second,
 					KeepAlive: 30 * time.Second,
@@ -364,6 +363,8 @@ func (cred *HTTPCred) createHTTPClient() http.Client {
 				ExpectContinueTimeout: 1 * time.Second,
 			}
 		}
+		// Match previous &http.Transport{} behavior: do not route via HTTP_PROXY/HTTPS_PROXY.
+		tr.Proxy = nil
 		tr.MaxIdleConnsPerHost = maxIdleConnsPerHost
 		if tr.MaxIdleConns < maxIdleConnsPerHost {
 			tr.MaxIdleConns = maxIdleConnsPerHost

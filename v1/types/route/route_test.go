@@ -56,8 +56,10 @@ func TestGetByIDNotFoundFiltersAndInvalidID(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	})
 
-	if got, err := client.GetByID(0, 0); err != nil || got != nil || calls.Load() != 0 {
-		t.Fatalf("expected no-op nil for id=0, got route=%+v err=%v calls=%d", got, err, calls.Load())
+	for _, invalidID := range []int{0, -1} {
+		if got, err := client.GetByID(invalidID, 0); err == nil || got != nil || calls.Load() != 0 {
+			t.Fatalf("expected error without request for id=%d, got route=%+v err=%v calls=%d", invalidID, got, err, calls.Load())
+		}
 	}
 
 	body = `{"isSuccess":true,"data":[]}`
@@ -86,6 +88,15 @@ func TestGetByIDReturnsErrorsInsteadOfNil(t *testing.T) {
 		{name: "http403", status: http.StatusForbidden, body: `{"isSuccess":false,"message":"forbidden"}`},
 		{name: "nullBody", status: http.StatusOK, body: `null`},
 		{name: "unsuccessful200", status: http.StatusOK, body: `{"isSuccess":false,"message":"failed","data":null}`},
+		{name: "unsuccessful200EmptyMessage", status: http.StatusOK, body: `{"isSuccess":false,"data":[]}`},
+		{name: "nullData", status: http.StatusOK, body: `{"isSuccess":true,"data":null}`},
+		{name: "missingData", status: http.StatusOK, body: `{"isSuccess":true}`},
+		{name: "objectData", status: http.StatusOK, body: `{"isSuccess":true,"data":{"id":42}}`},
+		{name: "nullElement", status: http.StatusOK, body: `{"isSuccess":true,"data":[null]}`},
+		{name: "emptyObjectElement", status: http.StatusOK, body: `{"isSuccess":true,"data":[{}]}`},
+		{name: "zeroIDElement", status: http.StatusOK, body: `{"isSuccess":true,"data":[{"id":0}]}`},
+		{name: "negativeIDElement", status: http.StatusOK, body: `{"isSuccess":true,"data":[{"id":-5}]}`},
+		{name: "mixedValidAndNullElement", status: http.StatusOK, body: `{"isSuccess":true,"data":[{"id":42},null]}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

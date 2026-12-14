@@ -192,4 +192,31 @@ func TestHTTPCredHandlesNonTransportDefaultTransport(t *testing.T) {
 	if cred.transport == nil || cred.transport.MaxIdleConnsPerHost != maxIdleConnsPerHost {
 		t.Fatalf("unexpected fallback transport: %+v", cred.transport)
 	}
+	if cred.transport.Proxy != nil {
+		t.Fatalf("expected fallback transport Proxy to be nil")
+	}
+}
+
+func TestHTTPCredTransportIgnoresProxyEnv(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "")
+
+	srv, _ := countingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"isSuccess":true,"data":[]}`))
+	})
+	cred, err := NewHTTPCredentials(srv.URL, "u", "p", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cred.GetRequest(srv.URL + "/ok"); err != nil {
+		t.Fatalf("GetRequest failed with HTTP_PROXY set: %v", err)
+	}
+	if cred.transport == nil {
+		t.Fatalf("expected initialized transport")
+	}
+	if cred.transport.Proxy != nil {
+		t.Fatalf("expected transport Proxy to be nil to preserve direct routing")
+	}
 }
