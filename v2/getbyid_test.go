@@ -170,6 +170,26 @@ func TestClientsGetByID(t *testing.T) {
 				}
 			})
 
+			t.Run("200 mismatched id", func(t *testing.T) {
+				srv := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+					w.WriteHeader(nethttp.StatusOK)
+					_, _ = w.Write([]byte(`{"isSuccess":true,"data":{"id":99}}`))
+				}))
+				defer srv.Close()
+
+				cs, err := Client(srv.URL, "user", "pass", 5)
+				if err != nil {
+					t.Fatalf("Client: %v", err)
+				}
+				gotID, isNil, err := target.call(cs, 42)
+				if err == nil {
+					t.Fatalf("expected error for mismatched ID, got nil (nil=%v id=%d)", isNil, gotID)
+				}
+				if !isNil {
+					t.Fatalf("expected nil item on mismatched ID error, got id=%d", gotID)
+				}
+			})
+
 			t.Run("404 not found", func(t *testing.T) {
 				srv := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
 					w.WriteHeader(nethttp.StatusNotFound)

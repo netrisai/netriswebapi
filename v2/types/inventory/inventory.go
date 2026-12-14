@@ -168,6 +168,9 @@ func (c *InventoryClient) GetByID(id int) (*HW, error) {
 	if err != nil {
 		return nil, fmt.Errorf("{GetInventoryByID} %s", err)
 	}
+	if hw != nil && hw.ID != 0 && hw.ID != id {
+		return nil, fmt.Errorf("{GetInventoryByID} mismatched ID: requested %d, got %d", id, hw.ID)
+	}
 	return hw, nil
 }
 

@@ -91,6 +91,9 @@ func (c *LBClient) GetByID(id int) (*LoadBalancer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("{GetL4LBByID} %s", err)
 	}
+	if item != nil && item.ID != 0 && item.ID != id {
+		return nil, fmt.Errorf("{GetL4LBByID} mismatched ID: requested %d, got %d", id, item.ID)
+	}
 	return item, nil
 }
 

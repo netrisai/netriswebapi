@@ -94,6 +94,9 @@ func (c *Client) GetByID(id int) (*ServerCluster, error) {
 	if item == nil || item.ID <= 0 {
 		return nil, fmt.Errorf("{GetServerClusterByID} invalid response data")
 	}
+	if item.ID != id {
+		return nil, fmt.Errorf("{GetServerClusterByID} mismatched ID: requested %d, got %d", id, item.ID)
+	}
 	return item, nil
 }
 

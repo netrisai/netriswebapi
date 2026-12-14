@@ -91,6 +91,9 @@ func (c *Client) GetByID(id int) (*ROH, error) {
 	if err != nil {
 		return nil, fmt.Errorf("{GetROHByID} %s", err)
 	}
+	if item != nil && item.ID != 0 && item.ID != id {
+		return nil, fmt.Errorf("{GetROHByID} mismatched ID: requested %d, got %d", id, item.ID)
+	}
 	return item, nil
 }
 

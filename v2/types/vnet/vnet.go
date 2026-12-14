@@ -127,6 +127,9 @@ func (c *VNetClient) GetByID(id int) (*VNetDetailed, error) {
 	if vnet == nil || vnet.ID <= 0 {
 		return nil, fmt.Errorf("{GetByID} invalid response data")
 	}
+	if vnet.ID != id {
+		return nil, fmt.Errorf("{GetByID} mismatched ID: requested %d, got %d", id, vnet.ID)
+	}
 	return vnet, nil
 }
 

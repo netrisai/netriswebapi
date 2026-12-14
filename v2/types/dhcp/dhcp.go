@@ -91,6 +91,9 @@ func (c *Client) GetByID(id int) (*DHCPOptionSet, error) {
 	if err != nil {
 		return nil, fmt.Errorf("{GetDHCPOptionSetByID} %s", err)
 	}
+	if item != nil && item.ID != 0 && item.ID != id {
+		return nil, fmt.Errorf("{GetDHCPOptionSetByID} mismatched ID: requested %d, got %d", id, item.ID)
+	}
 	return item, nil
 }
 

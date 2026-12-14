@@ -196,6 +196,9 @@ func (c *PortClient) GetByID(id int) (*Port, error) {
 	if port == nil || port.ID <= 0 {
 		return nil, fmt.Errorf("{GetByID} invalid response data")
 	}
+	if port.ID != id {
+		return nil, fmt.Errorf("{GetByID} mismatched ID: requested %d, got %d", id, port.ID)
+	}
 	return port, nil
 }
 
