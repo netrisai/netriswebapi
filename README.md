@@ -1,48 +1,57 @@
 # Netris Web API Go SDK
 
-Official Go client library for the Netris network automation platform. This SDK provides programmatic access to manage network infrastructure, VPCs, IPAM, Load Balancers, BGP, Server Clusters and more through the Netris API.
+Go client library for the [Netris](https://www.netris.io/) Controller API. It covers sites, VPCs, VNets, IPAM, inventory, ports, links, BGP, NAT, L4 load balancers, server clusters, UFM topology and more, and it is the API layer used by [terraform-provider-netris](https://github.com/netrisai/terraform-provider-netris).
 
-[![Go Version](https://img.shields.io/badge/Go-%3E%3D1.18-blue)](https://golang.org/dl/)
+[![Go Version](https://img.shields.io/badge/Go-%3E%3D1.26-blue)](go.mod)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 ## Table of Contents
 
 - [Features](#features)
+- [Requirements](#requirements)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
 - [Authentication](#authentication)
+- [Working with Responses](#working-with-responses)
+- [Bulk Operations](#bulk-operations)
+- [Controller Feature Detection](#controller-feature-detection)
 - [Available Resources](#available-resources)
 - [Usage Examples](#usage-examples)
-- [API Versions](#api-versions)
-- [Error Handling](#error-handling)
-- [Best Practices](#best-practices)
+- [Development](#development)
+- [Project Structure](#project-structure)
 - [Contributing](#contributing)
 - [License](#license)
+- [Support](#support)
+- [Additional Resources](#additional-resources)
 
 ## Features
 
-- **Comprehensive Resource Management**: Full CRUD operations for network resources
+- **Comprehensive Resource Management**: CRUD operations for network resources, plus bulk operations for ports and links
 - **Two API Versions**: Support for both V1 and V2 APIs
-- **Type-Safe**: Strongly typed Go structs for all resources
-- **Session Management**: Automatic cookie-based authentication
-- **Flexible Configuration**: Support for custom timeouts and SSL settings
+- **Type-Safe**: Strongly typed Go structs for resources
+- **Session Management**: Cookie-based authentication with optional automatic re-login
+- **Flexible Configuration**: Support for custom timeouts and TLS verification settings
 - **Clean API**: Consistent patterns across all resource types
+
+## Requirements
+
+- Go 1.26 or newer
+- Network access to a Netris Controller
+- A Netris user, or an existing `connect.sid` session cookie
 
 ## Installation
 
-```bash
-# Install V2 API (recommended)
-go get github.com/netrisai/netriswebapi/v2
+The repository is a single Go module. Add it once, then import the client set you need:
 
-# Or install V1 API
-go get github.com/netrisai/netriswebapi/v1
+```bash
+go get github.com/netrisai/netriswebapi
 ```
 
-### Requirements
+```go
+import netris "github.com/netrisai/netriswebapi/v2"
+```
 
-- Go 1.26 or higher
-- Network access to Netris controller
-- Valid Netris credentials
+Resource types live in `github.com/netrisai/netriswebapi/v2/types/<resource>` (and `v1/types/<resource>` for the v1 client set).
 
 ## Quick Start
 
@@ -50,198 +59,278 @@ go get github.com/netrisai/netriswebapi/v1
 package main
 
 import (
-    "fmt"
-    "log"
+	"fmt"
+	"log"
+	"os"
 
-    netris "github.com/netrisai/netriswebapi/v2"
+	netris "github.com/netrisai/netriswebapi/v2"
 )
 
 func main() {
-    // Create client
-    client, err := netris.Client(
-        "https://netris.example.com",
-        "username",
-        "password",
-        30, // timeout in seconds
-    )
-    if err != nil {
-        log.Fatal(err)
-    }
+	client, err := netris.Client(
+		os.Getenv("NETRIS_ADDRESS"),
+		os.Getenv("NETRIS_LOGIN"),
+		os.Getenv("NETRIS_PASSWORD"),
+		30,
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
 
-    // Authenticate
-    if err := client.Client.LoginUser(); err != nil {
-        log.Fatal(err)
-    }
+	if err := client.Client.LoginUser(); err != nil {
+		log.Fatal(err)
+	}
 
-    // List all sites
-    siteClient := client.Site()
-    sites, err := siteClient.Get()
-    if err != nil {
-        log.Fatal(err)
-    }
+	sites, err := client.Site().Get()
+	if err != nil {
+		log.Fatal(err)
+	}
 
-    for _, site := range sites {
-        fmt.Printf("Site: %s (ID: %d)\n", site.Name, site.ID)
-    }
+	for _, s := range sites {
+		fmt.Printf("%d\t%s\n", s.ID, s.Name)
+	}
 }
 ```
+
+A complete program that reads server clusters and their resources is in [examples/servercluster_resources.go](examples/servercluster_resources.go).
 
 ## Authentication
 
-The SDK uses cookie-based session authentication with two methods:
+The SDK authenticates with the controller's `connect.sid` session cookie. `client.Client` is the underlying `*http.HTTPCred`, which holds the session and all connection settings.
 
-### Username/Password Authentication
+### Login and Password
 
 ```go
-client, err := netris.Client(address, username, password, timeout)
+client, err := netris.Client(address, login, password, timeout)
 if err != nil {
-    log.Fatal(err)
+	log.Fatal(err)
 }
-
-// Authenticate and receive session cookie
-err = client.Client.LoginUser()
-if err != nil {
-    log.Fatal(err)
+if err := client.Client.LoginUser(); err != nil {
+	log.Fatal(err)
 }
 ```
 
-### Session Cookie Authentication
+`netris.Client` only builds the client; no request is sent until `LoginUser` is called.
+
+### Existing Session Cookie
 
 ```go
-// Use existing session ID
 client, err := netris.ClientWithCookie(address, sessionID, timeout)
-if err != nil {
-    log.Fatal(err)
+```
+
+`ClientWithCookie` is available in the v2 client set only. `client.Client.SetCookie(sessionID)` replaces the session on an existing client.
+
+### Connection Settings
+
+| Setting | Behavior |
+|---------|----------|
+| `timeout` | Per-request timeout in seconds. `0` means 5 seconds. |
+| Address | A trailing `/` is removed. API paths are appended to it. |
+| Redirects | `301` responses are followed up to 10 times (`HTTPCred.RedirectCount`). |
+| TLS | Certificates are verified. `client.Client.InsecureVerify(true)` disables verification; use it only against development controllers. |
+
+### Session Checks
+
+```go
+if err := client.Client.CheckAuth(); err != nil {
+	log.Println("session is not valid:", err)
 }
-```
 
-### Development Mode (Insecure SSL)
-
-```go
-client, err := netris.Client(address, username, password, timeout)
-client.Client.InsecureVerify(true) // Disable SSL verification (dev only!)
-err = client.Client.LoginUser()
-```
-
-### Session Validation
-
-```go
-// Check if current session is valid
-isValid, err := client.Client.CheckAuth()
-
-// Start periodic auth checking (every 5 seconds)
 go client.Client.CheckAuthWithInterval()
 ```
 
+`CheckAuth` returns `nil` when the session is valid. `CheckAuthWithInterval` never returns: every 5 seconds it checks the session and calls `LoginUser` when the check fails, logging errors through logrus. Run it in its own goroutine, and only on clients created with a login and password.
+
+## Working with Responses
+
+Read and write methods report failures differently.
+
+**Read methods** (`Get`, `GetByID`, `GetBy...`) return typed values. A non-`200` response is returned as an `error`.
+
+**Write methods** (`Add`, `Update`, `Delete` and similar) return `http.HTTPReply`, the raw response. The returned `error` covers only transport and encoding failures: a validation or permission error from the controller comes back with `err == nil`, so check `StatusCode` yourself.
+
+```go
+import (
+	"github.com/netrisai/netriswebapi/http"
+	"github.com/netrisai/netriswebapi/v2/types/site"
+)
+
+reply, err := client.Site().Add(&site.Site{
+	Name:      "datacenter-east",
+	PublicAsn: 65001,
+	RohAsn:    4200000000,
+	VMAsn:     4200000001,
+	AclPolicy: "permit",
+	VlanRange: "2-3999",
+})
+if err != nil {
+	log.Fatal(err)
+}
+if reply.StatusCode != 200 {
+	log.Fatalf("create site: HTTP %d: %s", reply.StatusCode, reply.Data)
+}
+
+resp, err := reply.Parse()
+if err != nil {
+	log.Fatal(err)
+}
+
+var created struct {
+	ID int `json:"id"`
+}
+if err := http.Decode(resp.Data, &created); err != nil {
+	log.Fatal(err)
+}
+```
+
+`reply.Parse()` decodes the controller's response envelope into `*http.APIResponse`:
+
+| Field | Description |
+|-------|-------------|
+| `Data` | Response payload as `interface{}`; decode it with `http.Decode` |
+| `Message` | Message from the controller |
+| `IsSuccess` | Success flag set by the controller |
+| `Errors` | `Name` and `Error` of a failure |
+| `Meta` | `APIVersion`, `StatusCode`, `TotalDocs` |
+
+## Bulk Operations
+
+Ports and links can be created, updated and deleted in one request. Bulk methods return `*http.BulkReply` with one result per item.
+
+| Client | Methods |
+|--------|---------|
+| `client.Port()` | `CreateBulk`, `UpdateBulk`, `DeleteBulk` |
+| `client.Link()` | `AddBulk`, `UpdateBulk`, `DeleteBulk` |
+
+With `atomic` set to `true` the controller applies all items or none of them; `Meta.RolledBack` reports a rollback.
+
+```go
+import "github.com/netrisai/netriswebapi/v2/types/port"
+
+result, err := client.Port().UpdateBulk([]*port.PortBulkItem{
+	{SwitchID: 5, Port: "swp1", PortUpdate: port.PortUpdate{Description: "uplink", Mtu: 9000}},
+	{SwitchID: 5, Port: "swp2", PortUpdate: port.PortUpdate{Description: "uplink", Mtu: 9000}},
+}, true)
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Printf("succeeded=%d failed=%d rolledBack=%t\n",
+	result.Meta.Succeeded, result.Meta.Failed, result.Meta.RolledBack)
+for _, r := range result.Results {
+	if r.Failed() {
+		fmt.Printf("item %d: %s\n", r.Index, r.Error())
+	}
+}
+```
+
+As with single writes, a non-`2xx` bulk response is not returned as an `error`. Check `result.StatusCode`; when the body is not JSON, it is kept in `result.Message` and `result.Raw`.
+
+## Controller Feature Detection
+
+Some methods call endpoints that older controllers do not have. They return sentinel errors so callers can fall back:
+
+| Method | Error when unsupported | Fallback |
+|--------|------------------------|----------|
+| `Link().Lookup(ports, ids)` | `link.ErrLookupUnsupported` (HTTP 404/405). Other failures return `*link.LookupError` with the status code and body. | `Link().Get()` |
+| `Port().GetBySwIds(ids)` | `port.ErrSwitchListUnsupported` | `Port().GetBySwId(id)` per switch |
+
+```go
+links, err := client.Link().Lookup([]string{"swp1@leaf-01"}, nil)
+if errors.Is(err, link.ErrLookupUnsupported) {
+	links, err = client.Link().Get()
+}
+```
+
+Ports are named `<port>@<switch>`.
+
 ## Available Resources
 
-### V2 API Resources (Recommended)
+### V2 Client Set
 
-The V2 API provides enhanced functionality and more resources:
+`github.com/netrisai/netriswebapi/v2` is the client set to use. Resources marked *v1 types* are served by the v1 type packages and are exposed here so that one client set covers everything.
 
-| Resource | Description | Client Method |
-|----------|-------------|---------------|
-| **Sites** | Network site management | `client.Site()` |
-| **VPC** | Virtual Private Cloud management | `client.VPC()` |
-| **Dynamic VPC Groups** | VPC groups and RADIUS configuration | `client.DynamicVPCGroup()` |
-| **VPC Peerings** | VPC peering connections | `client.VPCPeering()` |
-| **VNet** | Virtual Network management | `client.VNet()` |
-| **IPAM** | IP Address Management (allocations, subnets, hosts) | `client.IPAM()` |
-| **L4LB** | Layer 4 Load Balancers | `client.L4LB()` |
-| **NAT** | Network Address Translation | `client.NAT()` |
-| **BGP** | Border Gateway Protocol configuration | `client.BGP()` |
-| **Inventory** | Hardware inventory (switches, controllers, softgates, servers) | `client.Inventory()` |
-| **Server Clusters** | Server cluster management | `client.ServerCluster()` |
-| **Cluster Templates** | Server cluster templates | `client.ServerClusterTemplate()` |
-| **Ports** | Switch port configuration | `client.Port()` |
-| **Links** | Network link management | `client.Link()` |
-| **Topology** | UFM topology import and path queries | `client.Topology()` |
-| **DHCP** | DHCP option sets | `client.DHCP()` |
-| **IP Reservations** | IP address reservations | `client.IPReservation()` |
-| **VLAN Reservations** | VLAN reservations | `client.VLANReservation()` |
-| **Public Key Ledger** | UFM Partition Keys Management | `client.PKEYLedger()` |
-| **Version** | API version information | `client.Version()` |
+| Accessor | Resource | Types package |
+|----------|----------|---------------|
+| `Site()` | Sites | `v2/types/site` |
+| `VPC()` | VPCs | `v2/types/vpc` |
+| `VPCPeerings()` | VPC peerings | `v2/types/vpcpeerings` |
+| `DynamicVPCGroup()` | Dynamic VPC groups and RADIUS settings | `v2/types/dynamicvpcgroup` |
+| `VNet()` | VNets | `v2/types/vnet` |
+| `VNetUnmanaged()` | Unmanaged VNets | `v2/types/vnetunmanaged` |
+| `IPAM()` | Allocations, subnets, hosts, DHCP leases | `v2/types/ipam` |
+| `IPReservation()` | IP reservations | `v2/types/ipreservation` |
+| `VlanReservation()` | VLAN reservations | `v2/types/vlanreservation` |
+| `DHCP()` | DHCP option sets | `v2/types/dhcp` |
+| `Inventory()` | Switches, softgates, controllers, servers, profiles, NOS | `v2/types/inventory` |
+| `Port()` | Switch ports, LAGs, port extensions, bulk operations | `v2/types/port` |
+| `Link()` | Links, link lookup, bulk operations | `v2/types/link` |
+| `BGP()` | BGP peers | `v2/types/bgp` |
+| `NAT()` | NAT rules | `v2/types/nat` |
+| `L4LB()` | L4 load balancers | `v2/types/l4lb` |
+| `ROH()` | Routing on host | `v2/types/roh` |
+| `ServerCluster()` | Server clusters | `v2/types/servercluster` |
+| `ServerClusterTemplate()` | Server cluster templates | `v2/types/serverclustertemplate` |
+| `Topology()` | UFM topology import and path queries | `v2/types/topology` |
+| `Pkeyledger()` | UFM partition keys | `v2/types/pkeyledger` |
+| `NVLinkledger()` | NVLink partitions | `v2/types/nvlinkledger` |
+| `Version()` | Controller version | `v2/types/version` |
+| `ACL()` | ACLs | v1 types: `v1/types/acl` |
+| `ACL2()` | ACL 2.0 | v1 types: `v1/types/acl2` |
+| `BGPObject()` | BGP objects | v1 types: `v1/types/bgpobject` |
+| `GlobalSettings()` | Global settings | v1 types: `v1/types/gsetting` |
+| `InventoryProfile()` | Inventory profiles | v1 types: `v1/types/inventoryprofile` |
+| `Permission()` | Permission groups | v1 types: `v1/types/permission` |
+| `PortGroup()` | Port groups | v1 types: `v1/types/portgroup` |
+| `Route()` | Static routes | v1 types: `v1/types/route` |
+| `RouteMap()` | Route maps | v1 types: `v1/types/routemap` |
+| `Subnet()` | Subnets | v1 types: `v1/types/subnet` |
+| `Tenant()` | Tenants | v1 types: `v1/types/tenant` |
+| `User()` | Users | v1 types: `v1/types/user` |
+| `UserRole()` | User roles | v1 types: `v1/types/userrole` |
 
-### V1 API Resources
+### V1 Client Set
 
-Legacy API with 21 resources including ACLs, users, permissions, tenants, and more. See [v1/api.go](v1/api.go) for full list.
+`github.com/netrisai/netriswebapi/v1` is the legacy client set. It exposes `Client` (no cookie constructor) and these accessors: `Site`, `GlobalSettings`, `L4LB`, `Subnet`, `Inventory`, `VNet`, `Port`, `Tenant`, `BGP`, `Route`, `User`, `Permission`, `UserRole`, `ACL`, `PortGroup`, `InventoryProfile`, `BGPObject`, `RouteMap`, `ACL2`, `GraphBoards` and `LoginWhitelist`. `GraphBoards` and `LoginWhitelist` are available only here. See [v1/api.go](v1/api.go).
 
 ## Usage Examples
 
-### IPAM Management
+### IPAM
 
 ```go
-ipamClient := client.IPAM()
-
-// List all IP allocations
-allocations, err := ipamClient.Get()
-if err != nil {
-    log.Fatal(err)
-}
-
-// Get allocations for specific VPC
-allocations, err := ipamClient.GetByVPC(vpcID)
-
-// Get all subnets
-subnets, err := ipamClient.GetSubnets()
-
-// Get hosts in a subnet
-hosts, err := ipamClient.GetHosts(subnetID)
-
-// Create new allocation
 import "github.com/netrisai/netriswebapi/v2/types/ipam"
 
-allocation := &ipam.Allocation{
-    Name:   "production-network",
-    Prefix: "10.0.0.0/16",
-    Tenant: ipam.IDName{ID: 1},
-    Tags:   []string{"production", "datacenter-1"},
-}
+ipamClient := client.IPAM()
 
-reply, err := ipamClient.AddAllocation(allocation)
-if err != nil {
-    log.Fatal(err)
-}
-fmt.Printf("Created allocation ID: %d\n", reply.Data.ID)
+allocations, err := ipamClient.GetByVPC(vpcID)
+subnets, err := ipamClient.GetSubnetsByVPC(vpcID)
+hosts, err := ipamClient.GetHosts(subnetID)
 
-// Delete DHCP leases
-reply, err := ipamClient.DeleteDHCPLease([]int{100, 101, 102})
+reply, err := ipamClient.AddAllocation(&ipam.Allocation{
+	Name:   "production",
+	Prefix: "10.0.0.0/16",
+	Vpc:    &ipam.IDName{ID: vpcID},
+})
+
+reply, err = ipamClient.Delete("allocation", allocationID) // or "subnet"
+reply, err = ipamClient.DeleteDHCPLease([]int{100, 101, 102})
 ```
 
-### Site Management
+### Ports
 
 ```go
-import "github.com/netrisai/netriswebapi/v2/types/site"
+import "github.com/netrisai/netriswebapi/v2/types/port"
 
-siteClient := client.Site()
+portClient := client.Port()
 
-// List all sites
-sites, err := siteClient.Get()
+ports, err := portClient.GetBySwName("leaf-01")
+ports, total, err := portClient.GetByParams(port.GetPortsOptions{Sites: []int{1}, PortName: "swp1"})
 
-// Get specific site details
-siteDetail, err := siteClient.GetByID(1)
-
-// Create new site
-newSite := &site.Site{
-    Name:         "datacenter-east",
-    SwitchFabric: "netris",
-    PublicASN:    65001,
-    RohASN:       4200000000,
-    VMASN:        4200000001,
-    ACLDefaultPolicy: "permit",
-}
-
-reply, err := siteClient.Add(newSite)
-if err != nil {
-    log.Fatal(err)
-}
-
-// Update site
-siteDetail.Name = "datacenter-east-updated"
-reply, err = siteClient.Update(siteDetail.ID, siteDetail)
-
-// Delete site
-reply, err = siteClient.Delete(siteDetail.ID)
+reply, err := portClient.Update(portID, &port.PortUpdate{
+	Description: "server-01 eth0",
+	Mtu:         9000,
+	Tenant:      port.IDName{ID: 1},
+})
 ```
 
 ### UFM Topology
@@ -251,417 +340,91 @@ import "github.com/netrisai/netriswebapi/v2/types/topology"
 
 topologyClient := client.Topology()
 
-// Import UFM link records into one fabric namespace
 result, err := topologyClient.ImportUFMTopology("ufm-lab", []*topology.UFMImportLink{
-    {
-        SourceGUID:      "server-guid",
-        DestinationGUID: "switch-guid",
-        SourcePortName:  "server-port_mlx5_0",
-    },
+	{
+		SourceGUID:      "server-guid",
+		DestinationGUID: "switch-guid",
+		SourcePortName:  "server-port_mlx5_0",
+	},
 })
 
-// Query equal-cost shortest paths between two Netris-managed servers
 paths, err := topologyClient.GetUFMPath("server-a", "server-b")
 
-// Query uplink paths for one server
 uplinks, err := topologyClient.GetUFMPath("server-a")
 ```
 
-### VPC Operations
-
-```go
-import "github.com/netrisai/netriswebapi/v2/types/vpc"
-
-vpcClient := client.VPC()
-
-// List VPCs
-vpcs, err := vpcClient.Get()
-
-// Get VPC details
-vpcDetail, err := vpcClient.GetByID(10)
-
-// Create VPC
-newVPC := &vpc.VPCw{
-    Name: "production-vpc",
-    Sites: []vpc.SiteGW{
-        {
-            ID:              1,
-            GatewayIP:       "10.0.0.1/24",
-            InventoryID:     5,
-        },
-    },
-    Tenants: []int{1},
-    Tags:    []string{"production"},
-}
-
-reply, err := vpcClient.Add(newVPC)
-
-// Update VPC
-vpcDetail.Name = "production-vpc-updated"
-reply, err = vpcClient.Update(vpcDetail.ID, vpcDetail)
-
-// Delete VPC
-reply, err = vpcClient.Delete(vpcDetail.ID)
-```
+`GetUFMPath` with two servers returns the equal-cost shortest paths between them; with one server it returns its uplink paths.
 
 ### Dynamic VPC Groups
 
 ```go
 import "github.com/netrisai/netriswebapi/v2/types/dynamicvpcgroup"
 
-groupClient := client.DynamicVPCGroup()
-
-group := &dynamicvpcgroup.DynamicVPCGroupAdd{
-    Name:          "dynamic-access",
-    ResourceGroup: dynamicvpcgroup.IDName{ID: 1},
-    RadiusServer:  "netris-hosted",
-    Members: []dynamicvpcgroup.MemberWrite{
-        {VPC: dynamicvpcgroup.IDName{ID: 10}},
-        {VPC: dynamicvpcgroup.IDName{ID: 11}},
-    },
-}
-reply, err := groupClient.Add(group)
+reply, err := client.DynamicVPCGroup().Add(&dynamicvpcgroup.DynamicVPCGroupAdd{
+	Name:          "dynamic-access",
+	ResourceGroup: dynamicvpcgroup.IDName{ID: 1},
+	RadiusServer:  "netris-hosted",
+	Members: []dynamicvpcgroup.MemberWrite{
+		{VPC: dynamicvpcgroup.IDName{ID: 10}},
+		{VPC: dynamicvpcgroup.IDName{ID: 11}},
+	},
+})
 ```
 
 `Update` requires the full member/user list, including IDs for existing users.
 Users omitted from the list are removed. Empty passwords and server secrets keep
 existing credentials.
 
-### Inventory Management
+### Inventory
 
 ```go
 import "github.com/netrisai/netriswebapi/v2/types/inventory"
 
 inventoryClient := client.Inventory()
 
-// List all hardware
-hardware, err := inventoryClient.Get()
+hardware, err := inventoryClient.GetWithParams(inventory.InventoryGetParams{ShowLinks: true, Sites: []int64{1}})
+device, err := inventoryClient.GetByID(deviceID)
 
-// Get specific device
-device, err := inventoryClient.GetByID(5)
+installCmd, err := inventoryClient.GetHwInstallAgent(deviceID)
 
-// Get installation command for agent
-installCmd, err := inventoryClient.GetHwInstallAgent(5)
-fmt.Println("Run this command on the server:", installCmd)
-
-// Add a switch
-newSwitch := &inventory.HWSwitchAdd{
-    Name:        "leaf-switch-01",
-    TenantID:    1,
-    SiteID:      1,
-    Description: "Production leaf switch",
-    MainIP:      "192.168.1.10/24",
-    MgmtIP:      "10.0.0.10/24",
-    MacAddress:  "00:11:22:33:44:55",
-    ProfileID:   1,
-    PortCount:   48,
-    Links: []inventory.HWLink{
-        {
-            Local:  "swp1",
-            Remote: inventory.HWLinkRemote{
-                ID:   2,
-                Port: "swp1",
-            },
-        },
-    },
-}
-
-reply, err := inventoryClient.AddSwitch(newSwitch)
-
-// Delete hardware
-reply, err = inventoryClient.Delete("switch", 5)
+reply, err := inventoryClient.Delete("switch", deviceID)
 ```
 
-### Server Cluster Management
+Each hardware type has its own create and update methods: `AddSwitch`/`UpdateSwitch`, `AddSoftgate`/`UpdateSoftgate`, `AddController`/`UpdateController`, `AddServer`/`UpdateServer`, `AddEquinixMetal`/`UpdateEquinixMetal` and `AddPhoenixNapBMCServer`/`UpdatePhoenixNapBMCServer`. `Delete` and `DeleteByName` take the matching kind: `switch`, `softgate`, `controller`, `server`, `equinix_metal_server` or `phoenixnap_bmc_server`.
 
-```go
-import "github.com/netrisai/netriswebapi/v2/types/servercluster"
+## Development
 
-clusterClient := client.ServerCluster()
-
-// List clusters
-clusters, err := clusterClient.Get()
-
-// Get cluster with resources (VNets, ROH, etc.)
-cluster, err := clusterClient.GetByID(1)
-fmt.Printf("Cluster: %s\n", cluster.Name)
-fmt.Printf("VNets: %d\n", len(cluster.Resources.VNets))
-
-// Create cluster from template
-newCluster := &servercluster.ServerCluster{
-    Name:                "k8s-production",
-    SiteID:              1,
-    ServerClusterID:     1, // template ID
-    TenantID:            1,
-    ServerClusterType:   "common",
-    ServerClusterPolicy: "active-backup",
-    Description:         "Production Kubernetes cluster",
-}
-
-reply, err := clusterClient.Add(newCluster)
+```bash
+go build ./...
 ```
 
-### L4 Load Balancer
-
-```go
-import "github.com/netrisai/netriswebapi/v2/types/l4lb"
-
-l4lbClient := client.L4LB()
-
-// List load balancers
-lbs, err := l4lbClient.Get()
-
-// Create load balancer
-newLB := &l4lb.L4LB{
-    Name:        "web-lb",
-    TenantID:    1,
-    SiteID:      1,
-    State:       "active",
-    Protocol:    "tcp",
-    IP:          "203.0.113.10",
-    Port:        80,
-    Check: l4lb.Check{
-        Type:     "tcp",
-        Timeout:  3000,
-        Interval: 5000,
-    },
-    Backend: []l4lb.Backend{
-        {
-            IP:   "10.0.1.10",
-            Port: 8080,
-        },
-        {
-            IP:   "10.0.1.11",
-            Port: 8080,
-        },
-    },
-}
-
-reply, err := l4lbClient.Add(newLB)
+```bash
+go vet ./...
 ```
 
-### BGP Configuration
-
-```go
-import "github.com/netrisai/netriswebapi/v2/types/bgp"
-
-bgpClient := client.BGP()
-
-// List BGP configurations
-bgps, err := bgpClient.Get()
-
-// Create BGP peering
-newBGP := &bgp.BGP{
-    Name:             "upstream-isp",
-    SiteID:           1,
-    InventoryID:      5,
-    VNetID:           10,
-    State:            "enabled",
-    LocalIP:          "192.0.2.1",
-    RemoteIP:         "192.0.2.2",
-    LocalASN:         65001,
-    RemoteASN:        65000,
-    Description:      "Peering with ISP",
-    Transport:        "default",
-    BGPPassword:      "secret123",
-    AllowAsIn:        0,
-    DefaultOriginate: false,
-    InboundRouteMap:  nil,
-    OutboundRouteMap: nil,
-    PrefixLimit: &bgp.PrefixLimit{
-        MaxPrefixes: 100,
-        Threshold:   80,
-    },
-}
-
-reply, err := bgpClient.Add(newBGP)
+```bash
+go test ./...
 ```
 
-## API Versions
-
-### V2 API (Recommended)
-
-```go
-import netris "github.com/netrisai/netriswebapi/v2"
-
-client, err := netris.Client(address, username, password, timeout)
-```
-
-**Benefits:**
-- More resources (20 vs 21)
-- Enhanced resource types with better structure
-- Improved IPAM with subnet and host management
-- VPC support
-- Server cluster resources
-- Better inventory management (separate types for switches, controllers, etc.)
-
-### V1 API (Legacy)
-
-```go
-import netris "github.com/netrisai/netriswebapi/v1"
-
-client, err := netris.Client(address, username, password, timeout)
-```
-
-## Error Handling
-
-All API responses follow a consistent structure:
-
-```go
-reply, err := client.Site().Add(newSite)
-if err != nil {
-    // HTTP or network error
-    log.Fatal(err)
-}
-
-// Check API-level success
-if !reply.IsSuccess {
-    fmt.Printf("API Error: %s\n", reply.Message)
-    for _, err := range reply.Errors.Errors {
-        fmt.Printf("  - %s\n", err)
-    }
-}
-
-// Access returned data
-siteID := reply.Data.ID
-```
-
-### Common Error Patterns
-
-```go
-// Network/HTTP errors
-client, err := netris.Client(address, username, password, timeout)
-if err != nil {
-    log.Fatal("Failed to create client:", err)
-}
-
-// Authentication errors
-err = client.Client.LoginUser()
-if err != nil {
-    log.Fatal("Failed to authenticate:", err)
-}
-
-// API operation errors
-reply, err := siteClient.Add(newSite)
-if err != nil {
-    log.Fatal("Request failed:", err)
-}
-
-if !reply.IsSuccess {
-    log.Printf("Operation failed: %s", reply.Message)
-    if len(reply.Errors.Errors) > 0 {
-        for _, e := range reply.Errors.Errors {
-            log.Printf("  Error: %s", e)
-        }
-    }
-}
-```
-
-## Best Practices
-
-### 1. Use V2 API When Possible
-
-```go
-// Preferred
-import netris "github.com/netrisai/netriswebapi/v2"
-```
-
-### 2. Set Appropriate Timeouts
-
-```go
-// For quick operations
-client, err := netris.Client(address, user, pass, 10)
-
-// For complex operations (large inventory, etc.)
-client, err := netris.Client(address, user, pass, 60)
-```
-
-### 3. Secure SSL in Production
-
-```go
-// Development only
-client.Client.InsecureVerify(true)
-
-// Production - always verify SSL certificates
-// (default behavior, no need to call InsecureVerify)
-```
-
-### 4. Implement Session Re-authentication
-
-```go
-// Check auth status periodically
-isValid, err := client.Client.CheckAuth()
-if err != nil || !isValid {
-    err = client.Client.LoginUser()
-    if err != nil {
-        log.Fatal("Re-authentication failed:", err)
-    }
-}
-
-// Or use automatic checking
-go client.Client.CheckAuthWithInterval() // checks every 5 seconds
-```
-
-### 5. Handle Resources Properly
-
-```go
-// Always check before creating
-sites, err := client.Site().Get()
-// ... check if site exists ...
-
-// Clean up on errors
-reply, err := client.VPC().Add(newVPC)
-if err != nil || !reply.IsSuccess {
-    // Handle cleanup if needed
-}
-```
-
-### 6. Use Structured Logging
-
-```go
-import "log/slog"
-
-reply, err := client.Site().Add(newSite)
-if err != nil {
-    slog.Error("Failed to create site",
-        "error", err,
-        "site", newSite.Name,
-    )
-    return err
-}
-
-slog.Info("Site created successfully",
-    "id", reply.Data.ID,
-    "name", newSite.Name,
-)
-```
+Unit tests cover the bulk reply parsing in `http`, the bulk and lookup clients in `v2/types/link` and `v2/types/port` (against `httptest` servers), and request marshaling in `v2/types/servercluster`. They need no controller.
 
 ## Project Structure
 
 ```
 netriswebapi/
-├── http/                  # HTTP client implementation
-│   ├── http.go            # Core HTTP client with auth
-│   ├── types.go           # API response structures
-│   └── addresses/         # API endpoint definitions
+├── http/                 # HTTP client, session handling, response and bulk types
+│   └── addresses/        # API endpoint paths
 │       ├── v1/
 │       └── v2/
-├── v1/                   # V1 API client
+├── v1/                   # Legacy client set
 │   ├── api.go            # Clientset and resource accessors
-│   └── types/            # V1 resource type definitions
-│       ├── site/
-│       ├── vnet/
-│       ├── bgp/
-│       └── ...
-├── v2/                   # V2 API client (recommended)
+│   └── types/            # One package per resource
+├── v2/                   # Current client set
 │   ├── api.go            # Clientset and resource accessors
-│   └── types/            # V2 resource type definitions
-│       ├── site/
-│       ├── vpc/
-│       ├── ipam/
-│       ├── inventory/
-│       └── ...
+│   └── types/            # One package per resource
 ├── examples/             # Usage examples
+├── netrisapi.go          # Root package
+├── LICENSE               # Apache License 2.0
 └── README.md             # This file
 ```
 
@@ -671,7 +434,7 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 ## License
 
-This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
+Licensed under the Apache License 2.0. See [LICENSE](LICENSE).
 
 ## Support
 
