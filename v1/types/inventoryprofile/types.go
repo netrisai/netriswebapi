@@ -97,6 +97,7 @@ type GpuClusterProps struct {
 	AsicMonitoring       bool   `json:"asicMonitoring"`
 	Hwmp                 bool   `json:"hwmp"`
 	RefArch              string `json:"refArch"`
+	SpxVersion           string `json:"spxVersion,omitempty"`
 	AggregateL3VpnPrefix bool   `json:"aggregateL3VpnPrefix"`
 }
 
