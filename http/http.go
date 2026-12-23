@@ -108,12 +108,12 @@ func (cred *HTTPCred) setCookie(sessionID string) {
 	cred.Cookies = []http.Cookie{{Name: "connect.sid", Value: sessionID}}
 }
 
-func (cred *HTTPCred) loginUser(URL string, redirectCounter int) error {
+func (cred *HTTPCred) loginUser(URL string, redirectCounter int) (reply HTTPReply, err error) {
 	reqData := fmt.Sprintf(`{"user": "%s", "password": "%s", "auth_scheme_id": 1}`, cred.LoginData.Login, cred.LoginData.Password)
 
 	req, err := http.NewRequest("POST", URL, bytes.NewBufferString(reqData))
 	if err != nil {
-		return fmt.Errorf("{LoginUser} %s", err)
+		return reply, fmt.Errorf("{LoginUser} %w", err)
 	}
 
 	req.Header.Set("Content-type", "application/json")
@@ -122,16 +122,21 @@ func (cred *HTTPCred) loginUser(URL string, redirectCounter int) error {
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("{LoginUser} %s", err)
+		return reply, fmt.Errorf("{LoginUser} %w", err)
 	}
+
+	defer resp.Body.Close()
 
 	if resp.StatusCode == 301 && redirectCounter > 0 {
 		location, _ := resp.Location()
 		return cred.loginUser(location.String(), redirectCounter-1)
 	}
 
+	reply.StatusCode = resp.StatusCode
+	reply.Status = resp.Status
+
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("{LoginUser} Authentication failed")
+		return reply, nil
 	}
 
 	cred.Lock()
@@ -144,23 +149,36 @@ func (cred *HTTPCred) loginUser(URL string, redirectCounter int) error {
 	}
 	cred.Cookies = cookies
 	cred.Unlock()
-	return nil
+	return reply, nil
 }
 
 // LoginUser login the user and get the cookies for future use
 func (cred *HTTPCred) LoginUser() error {
 	URL := cred.URL.String() + v2address.Auth
-	return cred.loginUser(URL, cred.RedirectCount)
+	reply, err := cred.withRetry(http.MethodGet, func() (HTTPReply, error) {
+		return cred.loginUser(URL, cred.RedirectCount)
+	})
+	if err != nil {
+		return err
+	}
+	if reply.StatusCode != http.StatusOK {
+		return fmt.Errorf("{LoginUser} Authentication failed")
+	}
+	return nil
 }
 
 // CustomBodyRequest impelements the POST, PUT, UPDATE requests
 func (cred *HTTPCred) CustomBodyRequest(method string, address string, data []byte) (reply HTTPReply, err error) {
-	return cred.customBodyRequest(method, address, data, cred.RedirectCount, "")
+	return cred.withRetry(method, func() (HTTPReply, error) {
+		return cred.customBodyRequest(method, address, data, cred.RedirectCount, "")
+	})
 }
 
 // CustomBodyRequest impelements the POST, PUT, UPDATE requests
 func (cred *HTTPCred) CustomTextPlainRequest(method string, address string, data []byte) (reply HTTPReply, err error) {
-	return cred.customBodyRequest(method, address, data, cred.RedirectCount, "text/plain")
+	return cred.withRetry(method, func() (HTTPReply, error) {
+		return cred.customBodyRequest(method, address, data, cred.RedirectCount, "text/plain")
+	})
 }
 
 // PostRead sends a POST request that only reads data, such as a lookup
@@ -172,7 +190,7 @@ func (cred *HTTPCred) customBodyRequest(method string, address string, data []by
 	requestBody := bytes.NewBuffer(data)
 	request, err := http.NewRequest(method, address, requestBody)
 	if err != nil {
-		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %s", method, address, err)
+		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w", method, address, err)
 	}
 
 	request.Header.Set("Content-type", contentType)
@@ -191,7 +209,7 @@ func (cred *HTTPCred) customBodyRequest(method string, address string, data []by
 
 	resp, err := client.Do(request)
 	if err != nil {
-		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %s", method, address, err)
+		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w", method, address, err)
 	}
 
 	if resp.StatusCode == 301 && redirectCounter > 0 {
@@ -205,7 +223,7 @@ func (cred *HTTPCred) customBodyRequest(method string, address string, data []by
 	defer resp.Body.Close()
 	reply.Data, err = ioutil.ReadAll(resp.Body)
 	if err != nil {
-		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %s", method, address, err)
+		return reply, fmt.Errorf("{CustomBodyRequest} [%s] [%s] %w", method, address, err)
 	}
 
 	return reply, nil
@@ -277,13 +295,15 @@ func (cred *HTTPCred) Get(address string) (*APIResponse, error) {
 
 // GetRequest .
 func (cred *HTTPCred) GetRequest(address string) (reply HTTPReply, err error) {
-	return cred.getRequest(address, cred.RedirectCount)
+	return cred.withRetry(http.MethodGet, func() (HTTPReply, error) {
+		return cred.getRequest(address, cred.RedirectCount)
+	})
 }
 
 func (cred *HTTPCred) getRequest(address string, redirectCounter int) (reply HTTPReply, err error) {
 	request, err := http.NewRequest("GET", address, nil)
 	if err != nil {
-		return reply, fmt.Errorf("{http.get} [%s] %s", address, err)
+		return reply, fmt.Errorf("{http.get} [%s] %w", address, err)
 	}
 
 	request.Header.Set("Content-type", "application/json")
@@ -297,7 +317,7 @@ func (cred *HTTPCred) getRequest(address string, redirectCounter int) (reply HTT
 
 	resp, err := client.Do(request)
 	if err != nil {
-		return reply, fmt.Errorf("{http.get} [%s] %s", address, err)
+		return reply, fmt.Errorf("{http.get} [%s] %w", address, err)
 	}
 
 	if resp.StatusCode == 301 && redirectCounter > 0 {
@@ -311,7 +331,7 @@ func (cred *HTTPCred) getRequest(address string, redirectCounter int) (reply HTT
 	defer resp.Body.Close()
 	reply.Data, err = ioutil.ReadAll(resp.Body)
 	if err != nil {
-		return reply, fmt.Errorf("{http.get} [%s] %s", address, err)
+		return reply, fmt.Errorf("{http.get} [%s] %w", address, err)
 	}
 	return reply, err
 }

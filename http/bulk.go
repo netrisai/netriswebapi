@@ -82,7 +82,7 @@ func (cred *HTTPCred) Bulk(method, address string, body interface{}) (*BulkReply
 	if err != nil {
 		return nil, fmt.Errorf("{Bulk} %s", err)
 	}
-	reply, err := cred.CustomBodyRequest(method, address, js)
+	reply, err := cred.customBodyRequest(method, address, js, cred.RedirectCount, "")
 	if err != nil {
 		return nil, err
 	}
