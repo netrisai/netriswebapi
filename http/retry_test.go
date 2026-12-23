@@ -98,6 +98,55 @@ func TestRetryByMethodAndResponse(t *testing.T) {
 	}
 }
 
+func TestRetryAfterTimeout(t *testing.T) {
+	for name, stallBody := range map[string]bool{"headers": false, "body": true} {
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			t.Run(name+" "+method, func(t *testing.T) {
+				calls := new(int32)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if atomic.AddInt32(calls, 1) > 1 {
+						return
+					}
+					if stallBody {
+						w.Header().Set("Content-Length", "2")
+						w.(http.Flusher).Flush()
+					}
+					time.Sleep(1200 * time.Millisecond)
+				}))
+				defer srv.Close()
+				cred, err := NewHTTPCredentials(srv.URL, "u", "p", 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cred.MaxRetries = 1
+				cred.RetryMaxWait = time.Millisecond
+				reply, err := cred.CustomBodyRequest(method, srv.URL, nil)
+				if err != nil || reply.StatusCode != http.StatusOK {
+					t.Fatalf("status = %d, err = %v", reply.StatusCode, err)
+				}
+				if got := atomic.LoadInt32(calls); got != 2 {
+					t.Fatalf("calls = %d, want 2", got)
+				}
+			})
+		}
+	}
+}
+
+func TestRetriedDeleteReturnsSuccessBody(t *testing.T) {
+	cred, _ := retryServer(t, response{status: 502}, response{status: 404, body: `{"isSuccess":false,"meta":{"statusCode":404}}`})
+	reply, err := cred.Delete(cred.URL.String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := reply.Parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsSuccess || result.Meta.StatusCode != http.StatusOK {
+		t.Fatalf("unexpected body %s", reply.Data)
+	}
+}
+
 func TestRetryIsOffByDefault(t *testing.T) {
 	cred, calls := retryServer(t, response{status: 503})
 	cred.MaxRetries = 0

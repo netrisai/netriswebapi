@@ -23,7 +23,6 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
-	"net/url"
 	"time"
 )
 
@@ -31,6 +30,7 @@ const (
 	retryBaseWait       = time.Second
 	defaultRetryMaxWait = 30 * time.Second
 	maintenanceMessage  = "inaccessible due to maintenance"
+	deletedReply        = `{"data":null,"message":"","isSuccess":true,"meta":{"statusCode":200}}`
 )
 
 func (cred *HTTPCred) withRetry(method string, send func() (HTTPReply, error)) (HTTPReply, error) {
@@ -47,6 +47,7 @@ func (cred *HTTPCred) withRetry(method string, send func() (HTTPReply, error)) (
 		if retry > 0 && err == nil && method == http.MethodDelete && reply.StatusCode == http.StatusNotFound {
 			reply.StatusCode = http.StatusOK
 			reply.Status = http.StatusText(http.StatusOK)
+			reply.Data = []byte(deletedReply)
 		}
 		return reply, err
 	}
@@ -99,8 +100,8 @@ func isConnectionError(err error) bool {
 	if errors.As(err, &dnsErr) {
 		return false
 	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) && urlErr.Timeout() {
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
 		return true
 	}
 	var opErr *net.OpError
