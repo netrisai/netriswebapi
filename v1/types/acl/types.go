@@ -73,8 +73,8 @@ type ACLw struct {
 	Established int `json:"established"`
 
 	// ICMP type numbers according to RFC 1700
-	// For ICMPAll this field should be emited
-	ICMPType int `json:"icmp_type"`
+	// For ICMPAll this field should be nil
+	ICMPType *int `json:"icmp_type,omitempty"`
 
 	// Protocol type.
 	// Available values are (all, ip, tcp, udp, icmp, icmpv6)
