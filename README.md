@@ -127,6 +127,7 @@ client, err := netris.ClientWithCookie(address, sessionID, timeout)
 | `timeout` | Per-request timeout in seconds. `0` means 5 seconds. |
 | Address | A trailing `/` is removed. API paths are appended to it. |
 | Redirects | `301` responses are followed up to 10 times (`HTTPCred.RedirectCount`). |
+| Retries | Off by default. `client.Client.MaxRetries` sets how many times a request is repeated after a temporary error, with exponential backoff limited by `client.Client.RetryMaxWait` (default 30 seconds). `GET`, `DELETE` and login are repeated after `502`, `503`, `504`, timeouts and connection errors. `POST` and `PUT` are repeated only when the connection could not be opened or the controller answered `503` with its maintenance page. A repeated `DELETE` treats `404` as success. Bulk and lookup requests are never repeated. |
 | TLS | Certificates are verified. `client.Client.InsecureVerify(true)` disables verification; use it only against development controllers. |
 
 ### Session Checks
